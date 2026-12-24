@@ -68,7 +68,10 @@ extension Pose {
         case .three: return "rectangle.on.rectangle"
         case .pinch: return "cursorarrow.click"
         case .horns: return "contextualmenu.and.cursorarrow"
-        case .palm, .fist: return "pause.fill"
+        case .palm: return "hand.raised.fill"
+        case .fist: return "pause.fill"
+        case .thumb: return "hand.thumbsup.fill"
+        case .call: return "menubar.dock.rectangle"
         }
     }
 }

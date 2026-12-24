@@ -18,13 +18,12 @@ final class HandDetector {
 
     func hands(using handler: VNImageRequestHandler, aspect: Double) -> [Hand] {
         try? handler.perform([request])
-        return (request.results ?? []).compactMap { observation in
+        return (request.results ?? []).compactMap { observation -> Hand? in
             guard let points = try? observation.recognizedPoints(.all) else { return nil }
             let joints = jointOrder.compactMap { points[$0] }
-            // Плохо видимую руку лучше пропустить, чем нажать что-то наугад. Те же условия, что при обучении.
-            guard joints.count == 21, joints.allSatisfy({ $0.confidence > 0.03 }),
-                  joints.filter({ $0.confidence > 0.3 }).count >= 17 else { return nil }
-            return joints.map { CGPoint(x: (1 - $0.location.x) * aspect, y: 1 - $0.location.y) }
+            guard joints.count == 21 else { return nil }
+            return Hand(points: joints.map { CGPoint(x: (1 - $0.location.x) * aspect, y: 1 - $0.location.y) },
+                        sure: joints.map(\.confidence))
         }
     }
 }
@@ -32,7 +31,8 @@ final class HandDetector {
 final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     let queue = DispatchQueue(label: "hands", qos: .userInteractive)
-    var onFrame: (([Hand], Double, Double) -> Void)? // руки, время, пропорции кадра
+    var onFrame: (([Hand], @escaping Flow, Double, Double) -> Void)? // руки, сдвиг кожи, время, пропорции кадра
+    private var palmFlow = PalmFlow()
     private let detector = HandDetector()
 
     func start() throws {
@@ -45,6 +45,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let input = try AVCaptureDeviceInput(device: device)
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
+        // Отдельная плоскость яркости: её сравнивает PalmFlow.
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         output.setSampleBufferDelegate(self, queue: queue)
         session.beginConfiguration()
         if session.canAddInput(input) { session.addInput(input) }
@@ -69,6 +71,13 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let image = CMSampleBufferGetImageBuffer(buffer) else { return }
         let aspect = Double(CVPixelBufferGetWidth(image)) / Double(CVPixelBufferGetHeight(image))
         let hands = detector.hands(using: VNImageRequestHandler(cvPixelBuffer: image), aspect: aspect)
-        onFrame?(hands, CMSampleBufferGetPresentationTimeStamp(buffer).seconds, aspect)
+        palmFlow.load(image)
+        // Из отражённых долей кадра в пиксели и обратно.
+        let height = Double(CVPixelBufferGetHeight(image)), flow = palmFlow
+        onFrame?(hands, { from, radius, guess in
+            flow.shift(from: CGPoint(x: (aspect - from.x) * height, y: from.y * height), radius: radius * height,
+                       guess: CGVector(dx: -guess.dx * height, dy: guess.dy * height))
+                .map { CGVector(dx: -$0.dx / height, dy: $0.dy / height) }
+        }, CMSampleBufferGetPresentationTimeStamp(buffer).seconds, aspect)
     }
 }

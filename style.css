@@ -52,17 +52,6 @@ button:disabled { opacity: 0.6; cursor: progress; }
 #start { background: var(--ball); color: #23110a; }
 #stop { position: absolute; top: 1rem; right: 1rem; background: var(--panel); color: var(--text); }
 
-#score {
-  position: absolute;
-  top: 1rem;
-  left: 1rem;
-  padding: 0.6rem 1.1rem;
-  border-radius: 999px;
-  background: var(--panel);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
 #gestures {
   position: absolute;
   bottom: 1rem;
@@ -82,6 +71,6 @@ button:disabled { opacity: 0.6; cursor: progress; }
 #gestures li.active { background: var(--text); color: var(--ground); }
 
 @media (max-width: 480px) {
-  #score, #stop { font-size: 0.875rem; padding-inline: 0.9rem; }
+  #stop { font-size: 0.875rem; padding-inline: 0.9rem; }
   #gestures li { font-size: 0.875rem; padding-inline: 0.75rem; }
 }

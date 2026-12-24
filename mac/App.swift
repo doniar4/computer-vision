@@ -3,16 +3,18 @@ import AVFoundation
 import Carbon.HIToolbox
 
 private let help = """
-Указательный палец — двигать курсор
-Щипок большим и указательным — клик, два быстрых — двойной
-Щипок и движение — перетаскивание, выделение
-Указательный и мизинец — правый клик
-Два пальца — прокрутка, с броском по инерции
-Три пальца в сторону — рабочие столы
+Все движения — кистью целиком
+☝️  Курсор
+🤏  Свести и отпустить — клик, два раза — двойной
+🤏  Свести и вести — перетаскивание, выделение
+🤏  Свести и подержать — правый клик (или 🤘 сразу)
+✌️  Прокрутка во все стороны
+Три пальца вбок — рабочие столы
 Три пальца вверх / вниз — Mission Control / окна программы
-Щипок двумя руками, развести / свести — масштаб
-Ладонь или кулак — пауза, можно переставить руку
-У края кадра движение продолжается само
+👍 / 👎  Подержать — вперёд / назад
+🤙  Подержать — показать рабочий стол
+🤏🤏  Две руки врозь / вместе — масштаб
+✋ или ✊  Пауза: можно переставить руку
 """
 
 private let bones: [[Int]] = [
@@ -69,7 +71,7 @@ final class PreviewView: NSView {
         let linePath = CGMutablePath(), dotPath = CGMutablePath()
         var box = CGRect.null
         for hand in hands {
-            let p = hand.map {
+            let p = hand.points.map {
                 CGPoint(x: offset.x + $0.x * scale, y: bounds.height - offset.y - $0.y * scale)
             }
             box = p.reduce(box) { $0.union(CGRect(origin: $1, size: .zero)) }
@@ -112,14 +114,15 @@ final class PreviewView: NSView {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let camera = HandCamera()
     private let mouse = Mouse()
-    private let model = PoseModel.load()
-    private lazy var engine = GestureEngine(model: model, output: mouse)
+    private lazy var engine = GestureEngine(model: PoseModel.load(), output: mouse) // только на потоке камеры
+    private var lesson: Lesson? // только на потоке камеры
     private let hud = HUD()
     private lazy var preview = PreviewView(session: camera.session)
     private let status = NSTextField(labelWithString: "Запускаю камеру…")
     private let toggleButton = NSButton(title: "", target: nil, action: nil)
-    private let slider = NSSlider(value: 1, minValue: 0.25, maxValue: 3, target: nil, action: nil)
-    private let smoothSlider = NSSlider(value: 1, minValue: 0.3, maxValue: 3, target: nil, action: nil)
+    private let lessonButton = NSButton(title: "Обучить на моей руке", target: nil, action: nil)
+    private var forgetItem: NSMenuItem!
+    private var busy = false // идёт урок: строку состояния занимает он
     private var panel: NSPanel!
     private var statusItem: NSStatusItem!
     private var toggleItem: NSMenuItem!
@@ -147,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startCamera() {
-        camera.onFrame = { [weak self] hands, time, aspect in self?.handle(hands, time, aspect) }
+        camera.onFrame = { [weak self] hands, flow, time, aspect in self?.handle(hands, flow, time, aspect) }
         do {
             try camera.start()
             preview.mirror()
@@ -163,33 +166,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Поток камеры
-    private func handle(_ hands: [Hand], _ time: Double, _ aspect: Double) {
+    private func handle(_ hands: [Hand], _ flow: Flow, _ time: Double, _ aspect: Double) {
+        if let lesson { teach(lesson, hands, time, aspect); return }
         var text = "Покажите руку"
         var mark: (symbol: String, key: String, part: Double?)?
         if controlling {
-            engine.process(hands, aspect: aspect, at: time)
+            withoutActuallyEscaping(flow) { engine.process(hands, aspect: aspect, flow: $0, at: time) }
             if engine.isZooming {
                 text = "Две руки: масштаб"
                 mark = ("plus.magnifyingglass", "zoom", nil)
-            } else if let swipe = engine.swipeProgress {
-                text = Pose.three.title
-                mark = ("arrow.\(swipe.direction.rawValue)", swipe.direction.rawValue, swipe.part)
+            } else if let progress = engine.progress {
+                text = engine.primary?.pose.title ?? ""
+                mark = (progress.symbol, progress.symbol, progress.part)
             } else if let pose = engine.primary?.pose {
                 text = engine.isPushing ? "Рука у края: еду дальше" : pose.title
                 if pose != .none { mark = (pose.symbol, pose.symbol, nil) }
             }
         } else if let hand = hands.first {
-            let p = model.predict(features(canonical(hand)))
-            text = Pose(rawValue: p.indices.max { p[$0] < p[$1] }!)!.title
+            text = engine.model.best(features(canonical(hand.points))).title
         }
         DispatchQueue.main.async {
             if self.enabled, let mark { self.hud.show(mark.symbol, key: mark.key, part: mark.part) }
             self.preview.show(hands, aspect: aspect)
-            if self.waitTimer == nil { self.status.stringValue = text }
+            if self.waitTimer == nil, !self.busy { self.status.stringValue = text }
         }
     }
 
+    // MARK: Урок
+
+    @objc private func startLesson() {
+        guard !busy else { return }
+        setEnabled(false)
+        busy = true
+        lessonButton.isEnabled = false
+        toggleButton.isEnabled = false
+        camera.queue.async { self.lesson = Lesson() }
+    }
+
+    // Поток камеры
+    private func teach(_ lesson: Lesson, _ hands: [Hand], _ time: Double, _ aspect: Double) {
+        let event = lesson.feed(hands, at: time)
+        DispatchQueue.main.async {
+            self.preview.show(hands, aspect: aspect)
+            if case .show(let text, let symbol, let part) = event {
+                self.status.stringValue = text
+                self.hud.show(symbol, key: symbol, part: part)
+            }
+        }
+        guard case .finished = event else { return }
+        self.lesson = nil
+        DispatchQueue.main.async {
+            self.hud.clear()
+            self.status.stringValue = "Учусь на вашей руке, это несколько секунд…"
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text: String
+            do {
+                let (model, report) = try Lesson.learn(lesson.samples, base: Lesson.baseSamples())
+                self.camera.queue.async { self.engine.model = model }
+                let numbers = "было \(Int(report.before * 100))%, стало \(Int(report.after * 100))%"
+                text = report.kept ? "Готово: на вашей руке \(numbers)" : "Оставил прежнюю модель, она не хуже (\(numbers))"
+            } catch {
+                text = "Не получилось обучить: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                self.status.stringValue = text
+                self.toggleButton.isEnabled = true
+                self.refresh()
+                // Даём прочитать итог, потом строка снова показывает жесты.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    self.busy = false
+                    self.lessonButton.isEnabled = true
+                }
+            }
+        }
+    }
+
+    @objc private func forgetLesson() {
+        try? FileManager.default.removeItem(at: PoseModel.personalURL)
+        camera.queue.async { self.engine.model = PoseModel.loadBase() }
+        refresh()
+    }
+
+    // MARK: Управление
+
     @objc private func toggle() {
+        guard toggleButton.isEnabled else { return }
         if enabled { setEnabled(false); return }
         if AXIsProcessTrusted() { setEnabled(true); return }
         // Запись от прошлой сборки не даёт macOS показать запрос, поэтому убираем её.
@@ -215,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         waitTimer?.invalidate()
         waitTimer = nil
         enabled = on
+        if on { followTrackpad() }
         camera.queue.async {
             self.controlling = on
             self.engine.reset()
@@ -227,20 +290,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let title = enabled ? "Выключить управление" : "Включить управление"
         toggleButton.title = title
         toggleItem.title = title
+        forgetItem.isHidden = !FileManager.default.fileExists(atPath: PoseModel.personalURL.path)
         statusItem.button?.image = NSImage(systemSymbolName: enabled ? "hand.point.up.left.fill" : "hand.raised",
                                            accessibilityDescription: enabled ? "Жесты включены" : "Жесты выключены")
     }
 
-    @objc private func tuningChanged() {
-        let speed = slider.doubleValue
-        UserDefaults.standard.set(speed, forKey: "cursorSpeed")
-        UserDefaults.standard.set(smoothSlider.doubleValue, forKey: "cursorSmoothness")
+    // Скорость и направление прокрутки берём у тачпада: настраивать отдельно ничего не нужно.
+    private func followTrackpad() {
+        func global(_ key: String) -> Any? { CFPreferencesCopyAppValue(key as CFString, kCFPreferencesAnyApplication) }
+        let scaling = min(max(global("com.apple.trackpad.scaling") as? Double ?? 1, 0), 3)
+        mouse.setNaturalScroll(global("com.apple.swipescrolldirection") as? Bool ?? true)
         let width = Double(NSScreen.main?.frame.width ?? 1500)
         camera.queue.async {
-            self.engine.speed = speed
+            self.engine.speed = 0.6 + 0.4 * scaling
             self.engine.screenWidth = width
         }
-        mouse.setSmoothness(smoothSlider.doubleValue)
     }
 
     @objc private func showPanel() { panel.orderFrontRegardless() }
@@ -255,6 +319,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleItem = menu.addItem(withTitle: "", action: #selector(toggle), keyEquivalent: "g")
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(withTitle: "Показать окно", action: #selector(showPanel), keyEquivalent: "")
+        menu.addItem(withTitle: "Обучить на моей руке", action: #selector(startLesson), keyEquivalent: "")
+        forgetItem = menu.addItem(withTitle: "Забыть мою руку", action: #selector(forgetLesson), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Завершить", action: #selector(NSApplication.terminate), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate) { item.target = self }
@@ -267,14 +333,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleButton.bezelStyle = .rounded
         toggleButton.controlSize = .large
 
-        for (control, key) in [(slider, "cursorSpeed"), (smoothSlider, "cursorSmoothness")] {
-            control.target = self
-            control.action = #selector(tuningChanged)
-            if let saved = UserDefaults.standard.object(forKey: key) as? Double { control.doubleValue = saved }
-        }
-        tuningChanged()
-        smoothSlider.setAccessibilityLabel("Плавность курсора")
-        slider.setAccessibilityLabel("Скорость курсора и прокрутки")
+        lessonButton.target = self
+        lessonButton.action = #selector(startLesson)
+        lessonButton.bezelStyle = .rounded
+        lessonButton.toolTip = "Около минуты: покажете каждый жест, сохранятся только точки руки"
 
         status.font = .systemFont(ofSize: 14, weight: .semibold)
         status.lineBreakMode = .byWordWrapping
@@ -285,18 +347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             label.font = .systemFont(ofSize: 11)
             label.textColor = .secondaryLabelColor
         }
-        let tuning = NSGridView(views: [
-            [NSTextField(labelWithString: "Скорость"), slider],
-            [NSTextField(labelWithString: "Плавность"), smoothSlider],
-        ])
-        tuning.rowAlignment = .firstBaseline
-
-        let stack = NSStackView(views: [preview, status, toggleButton, hint, tuning, list])
+        let stack = NSStackView(views: [preview, status, toggleButton, hint, lessonButton, list])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        for view in [preview, status, toggleButton, tuning, list] as [NSView] {
+        for view in [preview, status, toggleButton, lessonButton, list] as [NSView] {
             view.widthAnchor.constraint(equalToConstant: 336).isActive = true
         }
         preview.heightAnchor.constraint(equalToConstant: 252).isActive = true

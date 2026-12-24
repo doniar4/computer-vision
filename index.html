@@ -6,7 +6,7 @@
   <!-- Страница может обращаться только к своему же адресу: ни видео, ни метрики наружу не уйдут. -->
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
-  <title>Щипок: игра руками перед камерой</title>
+  <title>Точки руки и жесты</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23ff7a45'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
@@ -17,15 +17,14 @@
     <canvas id="overlay" aria-hidden="true"></canvas>
 
     <section id="intro">
-      <h1>Перетащите кружок щипком</h1>
-      <p>Поднесите руку к кружку, сведите большой и указательный пальцы, перенесите его в зону с пунктирным краем и разожмите пальцы.</p>
+      <h1>Покажите руку камере</h1>
+      <p>Страница нарисует 21 точку на каждой руке и подпишет жест: ладонь, кулак, щипок или указательный палец.</p>
       <button id="start" type="button">Включить камеру</button>
       <p id="status" role="status"></p>
       <p class="note">Видео обрабатывается в браузере и никуда не отправляется.</p>
     </section>
 
     <div id="hud" hidden>
-      <p id="score">Попаданий: <output id="points">0</output></p>
       <button id="stop" type="button">Выключить камеру</button>
       <ul id="gestures" aria-label="Распознаваемые жесты">
         <li data-gesture="palm">Ладонь</li>

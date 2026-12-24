@@ -1,7 +1,5 @@
 import { FilesetResolver, HandLandmarker } from "./vendor/vision_bundle.mjs";
 import { GESTURE_NAMES, HandTracker } from "./gestures.js";
-import { Game } from "./game.js";
-import { contrastColor } from "./colors.js";
 
 // MediaPipe по умолчанию отправляет в Google метрики использования (не видео).
 // Гасим такие запросы здесь; если что-то пропустим, их всё равно запретит CSP из index.html.
@@ -23,17 +21,9 @@ const FINGERTIPS = new Set([4, 8, 12, 16, 20]);
 
 let landmarker = null;
 let stream = null;
-let game = null;
 let tracker = null;
 let hands = [];
 let lastFrame = -1;
-
-// Крошечный холст: в него сжимается кусок видео под зоной, чтобы узнать средний цвет.
-const SAMPLE = 8;
-const sampleCtx = Object.assign(document.createElement("canvas"), { width: SAMPLE, height: SAMPLE })
-  .getContext("2d", { willReadFrequently: true });
-let zone = { color: [255, 255, 255], dark: false };
-let sampledAt = 0;
 
 async function loadLandmarker() {
   const files = await FilesetResolver.forVisionTasks("vendor/wasm");
@@ -80,12 +70,10 @@ async function start() {
     landmarker ??= await loadLandmarker();
     if (!stream) return; // камеру отключили, пока грузилась модель
 
-    game = new Game();
     tracker = new HandTracker();
     hands = [];
     lastFrame = -1;
     $("status").textContent = "";
-    $("points").textContent = "0";
     $("intro").hidden = true;
     $("hud").hidden = false;
     resize();
@@ -101,7 +89,6 @@ async function start() {
 function stop(message = "") {
   stream?.getTracks().forEach((track) => track.stop());
   stream = null;
-  game = null;
   video.srcObject = null;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   $("hud").hidden = true;
@@ -110,40 +97,21 @@ function stop(message = "") {
 }
 
 function resize() {
-  if (!game) return;
+  if (!stream) return;
   const ratio = window.devicePixelRatio || 1;
   canvas.width = Math.round(canvas.clientWidth * ratio);
   canvas.height = Math.round(canvas.clientHeight * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  game.resize(canvas.clientWidth, canvas.clientHeight);
 }
 
 // Точка кадра (0…1) → пиксель экрана: видео заполняет экран с обрезкой и отражено, как в зеркале.
 function toScreen(point) {
-  const { width, height } = game;
+  const { clientWidth: width, clientHeight: height } = canvas;
   const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
   return {
     x: width / 2 + (0.5 - point.x) * video.videoWidth * scale,
     y: height / 2 + (point.y - 0.5) * video.videoHeight * scale,
   };
-}
-
-// Подстраивает цвет зоны под видео за ней. Цвет меняется плавно.
-function updateZoneColor(now) {
-  if (now - sampledAt > 150) {
-    sampledAt = now;
-    const { width, height, target, zoneRadius } = game;
-    const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
-    const size = (zoneRadius * 2) / scale;
-    const x = video.videoWidth / 2 - (target.x - width / 2) / scale - size / 2;
-    const y = video.videoHeight / 2 + (target.y - height / 2) / scale - size / 2;
-    sampleCtx.drawImage(video, x, y, size, size, 0, 0, SAMPLE, SAMPLE);
-    const { data } = sampleCtx.getImageData(0, 0, SAMPLE, SAMPLE);
-    const sum = [0, 0, 0];
-    for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += data[i + c];
-    zone = contrastColor(sum.map((v) => v / (SAMPLE * SAMPLE)), zone.dark);
-  }
-  game.zoneColor = game.zoneColor.map((v, c) => v + (zone.color[c] - v) * 0.25);
 }
 
 function loop(now) {
@@ -168,28 +136,11 @@ function processFrame(now) {
     now,
   );
 
-  game.update(
-    hands.map((hand) => {
-      const thumb = toScreen(hand.points[4]);
-      const index = toScreen(hand.points[8]);
-      return {
-        id: hand.id,
-        pinching: hand.gesture === "pinch",
-        closed: hand.raw === "pinch" && hand.seen === now,
-        x: (thumb.x + index.x) / 2,
-        y: (thumb.y + index.y) / 2,
-      };
-    }),
-  );
-  if ($("points").value !== String(game.score)) $("points").value = game.score;
-
   const active = new Set(hands.map((hand) => hand.gesture));
   for (const item of legend) item.classList.toggle("active", active.has(item.dataset.gesture));
 
-  updateZoneColor(now);
-  ctx.clearRect(0, 0, game.width, game.height);
-  game.draw(ctx);
-  // Руку, пропавшую на пару кадров, помним для игры, но не рисуем.
+  ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+  // Руку, пропавшую на пару кадров, помним, но не рисуем.
   for (const hand of hands) if (hand.seen === now) drawHand(hand);
 }
 
@@ -221,7 +172,7 @@ function drawHand(hand) {
   const width = ctx.measureText(name).width + 28;
   const top = Math.min(...points.map((p) => p.y));
   const middle = (Math.min(...points.map((p) => p.x)) + Math.max(...points.map((p) => p.x))) / 2;
-  const x = Math.max(8, Math.min(game.width - width - 8, middle - width / 2));
+  const x = Math.max(8, Math.min(canvas.clientWidth - width - 8, middle - width / 2));
   const y = Math.max(72, top - 56);
   ctx.fillStyle = "#f1f5ee";
   ctx.beginPath();

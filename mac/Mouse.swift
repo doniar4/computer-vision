@@ -1,5 +1,39 @@
 import AppKit
 
+// Раскладывает каждый сдвиг поровну на время одного кадра камеры: скорость между кадрами
+// не скачет. В темноте камера снимает реже, поэтому время кадра измеряем.
+struct EvenPath {
+    private var lastAdd = 0.0
+    private var ticks = 4.0 // шагов по 1/120 секунды на кадр
+    private var waiting: [(dx: Double, dy: Double, left: Int)] = []
+    private var carry = CGVector.zero // ещё не пройдено
+
+    mutating func add(_ dx: Double, _ dy: Double) {
+        let now = ProcessInfo.processInfo.systemUptime, gap = (now - lastAdd) * 120
+        lastAdd = now
+        if gap < 12 { ticks += (gap - ticks) * 0.2 }
+        let n = max(2, Int(ticks.rounded()))
+        waiting.append((dx / Double(n), dy / Double(n), n))
+    }
+
+    mutating func next() -> CGVector {
+        var sum = CGVector.zero
+        for i in waiting.indices {
+            sum.dx += waiting[i].dx
+            sum.dy += waiting[i].dy
+            waiting[i].left -= 1
+        }
+        waiting.removeAll { $0.left == 0 }
+        carry.dx += sum.dx
+        carry.dy += sum.dy
+        // Скругляем стыки между кадрами; остаток не теряется, а доезжает следом.
+        let step = CGVector(dx: carry.dx * 0.6, dy: carry.dy * 0.6)
+        carry.dx -= step.dx
+        carry.dy -= step.dy
+        return step
+    }
+}
+
 // Настоящие события мыши и клавиатуры. Нужен «Универсальный доступ».
 // Камера даёт 30 кадров в секунду, поэтому курсор не прыгает сразу, а доплывает до цели
 // 120 раз в секунду. Всё состояние живёт на своей очереди.
@@ -8,7 +42,8 @@ final class Mouse: Output {
     private var glide: DispatchSourceTimer?
     private var target = CGPoint.zero
     private var glideDragging = false
-    private var smoothness = 1.0
+    private var cursorPath = EvenPath()
+    private var wheelPath = EvenPath()
     private var position = CGEvent(source: nil)?.location ?? .zero
     private var lastMove = 0.0 // последняя команда от руки
     private var lastPosted = 0.0 // последнее отправленное движение
@@ -17,12 +52,12 @@ final class Mouse: Output {
     private var lastDownAt = CGPoint.zero
     private var remainder = CGVector.zero
     private var wheelTimer: DispatchSourceTimer?
-    private var wheelLeft = CGVector.zero // ещё не прокручено
     private var wheelSpeed = CGVector.zero // пикселей в секунду
     private var coasting = false
+    private var scrollSign = 1.0
 
-    func setSmoothness(_ value: Double) { queue.async { self.smoothness = value } }
     func flush() { queue.sync {} }
+    func setNaturalScroll(_ on: Bool) { queue.async { self.scrollSign = on ? 1 : -1 } }
 
     func move(dx: Double, dy: Double, dragging: Bool) {
         queue.async { self.aim(dx, dy, dragging) }
@@ -31,7 +66,7 @@ final class Mouse: Output {
     func leftUp() { queue.async { self.stopGlide(finish: true); self.post(.leftMouseUp) } }
     func rightClick() { queue.async { self.stopWheel(); self.stopGlide(finish: false); self.pressRight() } }
     func scroll(dx: Double, dy: Double, phase: ScrollPhase) {
-        queue.async { self.wheel(dx: dx, dy: dy, phase: phase) }
+        queue.async { self.wheel(dx: dx * self.scrollSign, dy: dy * self.scrollSign, phase: phase) }
     }
 
     private func aim(_ dx: Double, _ dy: Double, _ dragging: Bool) {
@@ -41,7 +76,9 @@ final class Mouse: Output {
         }
         lastMove = ProcessInfo.processInfo.systemUptime
         glideDragging = dragging
+        let old = target
         target = clampToScreens(CGPoint(x: target.x + dx, y: target.y + dy))
+        cursorPath.add(target.x - old.x, target.y - old.y)
         guard glide == nil else { return }
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         timer.schedule(deadline: .now(), repeating: 1.0 / 120, leeway: .microseconds(500))
@@ -51,16 +88,14 @@ final class Mouse: Output {
     }
 
     private func glideStep() {
-        let part = 1 - exp(-(1.0 / 120) / (0.045 * smoothness))
-        let (dx, dy) = ((target.x - position.x) * part, (target.y - position.y) * part)
-        if hypot(target.x - position.x, target.y - position.y) < 0.3 {
-            // Цель достигнута; таймер живёт ещё чуть-чуть, пока рука движется.
+        let step = cursorPath.next()
+        if hypot(step.dx, step.dy) < 0.02 {
             if ProcessInfo.processInfo.systemUptime - lastMove > 0.2 { stopGlide(finish: false) }
             return
         }
-        position = CGPoint(x: position.x + dx, y: position.y + dy)
+        position = CGPoint(x: position.x + step.dx, y: position.y + step.dy)
         lastPosted = ProcessInfo.processInfo.systemUptime
-        post(glideDragging ? .leftMouseDragged : .mouseMoved, dx: dx, dy: dy)
+        post(glideDragging ? .leftMouseDragged : .mouseMoved, dx: step.dx, dy: step.dy)
     }
 
     // Клик ставит курсор там, где он виден; конец перетаскивания доводит его до цели.
@@ -68,6 +103,7 @@ final class Mouse: Output {
         guard glide != nil else { return }
         glide?.cancel()
         glide = nil
+        cursorPath = EvenPath()
         if finish, glideDragging { position = target; post(.leftMouseDragged) }
         glideDragging = false
     }
@@ -76,7 +112,7 @@ final class Mouse: Output {
         syncWithRealCursor()
         let now = ProcessInfo.processInfo.systemUptime
         let near = hypot(position.x - lastDownAt.x, position.y - lastDownAt.y) < 12
-        clicks = near && now - lastDown < max(0.6, NSEvent.doubleClickInterval) ? min(clicks + 1, 3) : 1
+        clicks = near && now - lastDown < max(0.9, NSEvent.doubleClickInterval) ? min(clicks + 1, 3) : 1
         lastDown = now
         lastDownAt = position
         post(.leftMouseDown)
@@ -94,19 +130,18 @@ final class Mouse: Output {
         switch phase {
         case .began:
             stopWheel()
-            wheelLeft = .zero
+            wheelPath = EvenPath()
             wheelSpeed = .zero
             postWheel(0, 0, scroll: 1)
-            wheelLeft = CGVector(dx: dx, dy: dy)
+            wheelPath.add(dx, dy)
             startWheelTimer()
         case .changed:
-            wheelLeft.dx += dx
-            wheelLeft.dy += dy
+            wheelPath.add(dx, dy)
             wheelSpeed.dx += (dx * 30 - wheelSpeed.dx) * 0.3
             wheelSpeed.dy += (dy * 30 - wheelSpeed.dy) * 0.3
         case .ended:
             postWheel(0, 0, scroll: 4)
-            wheelLeft = .zero
+            wheelPath = EvenPath()
             if hypot(wheelSpeed.dx, wheelSpeed.dy) > 250 {
                 coasting = true
                 postWheel(0, 0, momentum: 1)
@@ -131,10 +166,7 @@ final class Mouse: Output {
             if hypot(wheelSpeed.dx, wheelSpeed.dy) < 20 { stopWheel(); return }
             postWheel(wheelSpeed.dx / 120, wheelSpeed.dy / 120, momentum: 2)
         } else {
-            let part = 1 - exp(-(1.0 / 120) / (0.03 * smoothness))
-            let step = CGVector(dx: wheelLeft.dx * part, dy: wheelLeft.dy * part)
-            wheelLeft.dx -= step.dx
-            wheelLeft.dy -= step.dy
+            let step = wheelPath.next()
             postWheel(step.dx, step.dy, scroll: 2)
         }
     }
@@ -168,6 +200,9 @@ final class Mouse: Output {
         queue.async { self.key(arrows[direction]!, [.maskControl, .maskSecondaryFn, .maskNumericPad]) }
     }
 
+    // ⌘[ и ⌘] — назад и вперёд в браузерах, Finder и большинстве программ.
+    func page(forward: Bool) { queue.async { self.key(forward ? 30 : 33, .maskCommand) } }
+    func showDesktop() { queue.async { self.key(103, .maskSecondaryFn) } }
     func zoom(_ zoomIn: Bool) { queue.async { self.key(zoomIn ? 24 : 27, .maskCommand) } }
 
     // Если курсор подвинули обычной мышью или тачпадом, продолжаем оттуда.

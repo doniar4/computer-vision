@@ -3,7 +3,7 @@ import Foundation
 
 // Маленькая нейросеть: 21 точка руки → поза. Обучена на фото людей из набора HaGRID (см. training/).
 enum Pose: Int, CaseIterable {
-    case none, point, two, three, pinch, horns, palm, fist
+    case none, point, two, three, pinch, horns, palm, fist, thumb, call
 
     var title: String {
         switch self {
@@ -11,10 +11,12 @@ enum Pose: Int, CaseIterable {
         case .point: return "Указательный: курсор"
         case .two: return "Два пальца: прокрутка"
         case .three: return "Три пальца: рабочие столы"
-        case .pinch: return "Щипок: левая кнопка"
+        case .pinch: return "Щипок: нажатие"
         case .horns: return "Указательный и мизинец: правый клик"
         case .palm: return "Ладонь: пауза"
         case .fist: return "Кулак: пауза"
+        case .thumb: return "Большой палец: назад или вперёд"
+        case .call: return "Большой и мизинец: рабочий стол"
         }
     }
 }
@@ -48,7 +50,20 @@ struct Layer: Codable {
 struct PoseModel: Codable {
     var layers: [Layer]
 
+    // Обученная на вашей руке, если она есть, иначе исходная.
     static func load() -> PoseModel {
+        let base = loadBase()
+        guard let data = try? Data(contentsOf: personalURL),
+              let model = try? JSONDecoder().decode(PoseModel.self, from: data),
+              model.layers.map(\.inputs) == base.layers.map(\.inputs), model.layers.last?.outputs == base.layers.last?.outputs
+        else { return base }
+        return model
+    }
+
+    static let personalURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("HandControl/PoseModel.json")
+
+    static func loadBase() -> PoseModel {
         guard let url = Bundle.main.url(forResource: "PoseModel", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let model = try? JSONDecoder().decode(PoseModel.self, from: data)
