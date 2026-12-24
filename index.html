@@ -3,36 +3,129 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- Страница может обращаться только к своему же адресу: ни видео, ни метрики наружу не уйдут. -->
-  <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
-  <title>Точки руки и жесты</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23ff7a45'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="app.js"></script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>HandControl: управление Mac жестами перед камерой</title>
+  <meta name="description" content="Бесплатная программа для Mac. Курсор, клики, прокрутка и рабочие столы движением руки перед камерой. Видео не покидает компьютер.">
+  <meta property="og:title" content="HandControl: управление Mac жестами перед камерой">
+  <meta property="og:description" content="Курсор, клики и прокрутка движением руки. Бесплатно, видео не покидает компьютер.">
+  <meta property="og:image" content="https://doniar4.github.io/computer-vision/icon.png">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="site.css">
+  <script type="module" src="site.js"></script>
 </head>
 <body>
-  <main id="stage">
-    <video id="video" playsinline muted></video>
-    <canvas id="overlay" aria-hidden="true"></canvas>
+  <header class="hero">
+    <nav class="bar" aria-label="Разделы">
+      <a class="name" href="#top">HandControl</a>
+      <a href="#gestures">Жесты</a>
+      <a href="#install">Установка</a>
+      <a href="#privacy">Камера и видео</a>
+    </nav>
 
-    <section id="intro">
-      <h1>Покажите руку камере</h1>
-      <p>Страница нарисует 21 точку на каждой руке и подпишет жест: ладонь, кулак, щипок или указательный палец.</p>
-      <button id="start" type="button">Включить камеру</button>
-      <p id="status" role="status"></p>
-      <p class="note">Видео обрабатывается в браузере и никуда не отправляется.</p>
+    <div class="lead" id="top">
+      <div class="pitch">
+        <h1>Управляйте Mac рукой в воздухе</h1>
+        <p>HandControl видит вашу руку через камеру и заменяет тачпад: двигает курсор, нажимает, прокручивает и переключает рабочие столы.</p>
+        <a class="download" href="https://github.com/doniar4/computer-vision/releases/latest/download/HandControl.dmg">Скачать для Mac</a>
+        <p class="terms">Бесплатно. macOS 13 или новее, Intel и Apple Silicon, меньше 2 МБ.</p>
+      </div>
+
+      <section class="show" aria-label="Как работают жесты">
+        <svg id="hand" viewBox="-150 -200 290 330" role="img" aria-label="Рука показывает жест"></svg>
+        <div class="screen" id="screen" data-act="move" aria-hidden="true">
+          <div class="desks">
+            <div class="desk">
+              <div class="window">
+                <div class="tabs"><i></i><i></i><i></i></div>
+                <div class="body"><div class="page"><b></b><i></i><i></i><span class="press"></span><i></i><i></i><b></b><i></i><i></i><i></i><i></i><i></i></div></div>
+              </div>
+            </div>
+            <div class="desk second"><div class="window"></div></div>
+          </div>
+          <div class="volume"><span></span></div>
+          <svg class="cursor" viewBox="0 0 20 28"><path d="M2 2v20l5-4.6 3.3 7.6 3.8-1.7-3.3-7.4H18z"/></svg>
+          <span class="ring"></span>
+        </div>
+        <div class="choose" role="group" aria-label="Выберите жест">
+          <button type="button" data-hand="point" data-act="move" aria-pressed="true">Курсор</button>
+          <button type="button" data-hand="pinch" data-act="click">Клик</button>
+          <button type="button" data-hand="two" data-act="scroll">Прокрутка</button>
+          <button type="button" data-hand="three" data-act="desks">Рабочие столы</button>
+          <button type="button" data-hand="four" data-act="tabs">Вкладки</button>
+          <button type="button" data-hand="call" data-act="volume">Громкость</button>
+        </div>
+        <p id="caption" role="status">Поднимите указательный палец и ведите всей кистью.</p>
+      </section>
+    </div>
+  </header>
+
+  <main>
+    <section id="gestures">
+      <h2>Все жесты</h2>
+      <ul class="list">
+        <li data-hand="point"><strong>Курсор</strong> Указательный палец вверх, вести кистью</li>
+        <li data-hand="pinch"><strong>Клик</strong> Свести большой и указательный, отпустить. Дважды — двойной</li>
+        <li data-hand="pinch"><strong>Перетащить, выделить</strong> Свести пальцы и вести</li>
+        <li data-hand="pinch"><strong>Правый клик</strong> Свести пальцы и подержать, пока кольцо не заполнится</li>
+        <li data-hand="horns"><strong>Правый клик сразу</strong> Указательный и мизинец</li>
+        <li data-hand="two"><strong>Прокрутка</strong> Два пальца, вести в любую сторону</li>
+        <li data-hand="three"><strong>Рабочие столы</strong> Три пальца вбок. Вверх — все окна, вниз — окна программы</li>
+        <li data-hand="four"><strong>Вкладки</strong> Четыре пальца вбок, большой прижат. Вверх — список программ, вниз — свернуть окно</li>
+        <li data-hand="call"><strong>Громкость</strong> Большой и мизинец, вести вверх или вниз. Подержать — рабочий стол</li>
+        <li data-hand="thumb"><strong>Вперёд и назад</strong> Большой палец вверх или вниз, подержать</li>
+        <li data-hand="palm"><strong>Пауза музыки</strong> Две раскрытые ладони, подержать секунду</li>
+        <li data-hand="fist"><strong>Отдых</strong> Кулак или ладонь: руку можно переставить, ничего не нажмётся</li>
+      </ul>
+      <p>Не хотите сразу устанавливать? <a href="demo/">Проверьте в браузере</a>, хорошо ли камера видит вашу руку.</p>
     </section>
 
-    <div id="hud" hidden>
-      <button id="stop" type="button">Выключить камеру</button>
-      <ul id="gestures" aria-label="Распознаваемые жесты">
-        <li data-gesture="palm">Ладонь</li>
-        <li data-gesture="fist">Кулак</li>
-        <li data-gesture="pinch">Щипок</li>
-        <li data-gesture="point">Указательный палец</li>
-      </ul>
-    </div>
+    <section id="install">
+      <h2>Установка</h2>
+      <ol class="steps">
+        <li>
+          <h3>Перенесите в «Программы»</h3>
+          <p>Откройте скачанный файл и перетащите HandControl на папку «Программы».</p>
+        </li>
+        <li>
+          <h3>Разрешите первый запуск</h3>
+          <p>Программа бесплатная и не проверена Apple, поэтому при первом открытии macOS её остановит. Закройте сообщение, откройте «Системные настройки», раздел «Конфиденциальность и безопасность», и внизу нажмите «Всё равно открыть». Это нужно один раз.</p>
+        </li>
+        <li>
+          <h3>Дайте два разрешения</h3>
+          <p>«Камера» нужна, чтобы видеть руку. «Универсальный доступ» нужен, чтобы двигать курсор и нажимать.</p>
+        </li>
+        <li>
+          <h3>Обучите на своей руке</h3>
+          <p>Нажмите «Обучить на моей руке» и около минуты повторяйте жесты. После этого программа узнаёт именно вашу руку заметно лучше.</p>
+        </li>
+        <li>
+          <h3>Включите сочетанием <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>X</kbd></h3>
+          <p>Оно же выключает управление. Мышь и тачпад продолжают работать.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="privacy">
+      <h2>Камера и видео</h2>
+      <div class="two">
+        <div>
+          <p>Видео обрабатывается на вашем Mac, не записывается и никуда не отправляется. Программа вообще не выходит в интернет.</p>
+          <p>Камера работает, только пока управление включено. Она выключается сама, если экран погас или заблокирован, Mac уснул или рук не видно десять минут.</p>
+          <p>Для поиска сбоев программа ведёт журнал жестов без видео. Он лежит на вашем Mac, выключить и стереть его можно в меню.</p>
+        </div>
+        <div>
+          <h3>Чего ждать</h3>
+          <p>Программа молодая и иногда ошибается. В симуляции на незнакомых руках без обучения верно сработали 95 кликов из 100.</p>
+          <p>Нужен обычный свет и рука целиком в кадре. Пока вы печатаете, жесты не слушаются.</p>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer>
+    <a class="download" href="https://github.com/doniar4/computer-vision/releases/latest/download/HandControl.dmg">Скачать для Mac</a>
+    <p><a href="https://github.com/doniar4/computer-vision">Исходный код на GitHub</a></p>
+    <p>Формы рук на странице и примеры для обучения взяты из набора <a href="https://github.com/hukenovs/hagrid">HaGRID</a> (вариант лицензии CC BY-SA 4.0).</p>
+  </footer>
 </body>
 </html>

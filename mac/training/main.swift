@@ -4,6 +4,30 @@ import Foundation
 // swiftc -Ounchecked main.swift ../PoseModel.swift ../Trainer.swift -o train
 // ./train точки.txt ../PoseModel.json ../PoseSamples.json
 // Файлы из папки h/ в обучении не участвуют: на них считается точность.
+//
+// ./train --refine ../PoseSamples.json ../PoseModel.json доучивает готовую модель на примерах из программы.
+func save(_ model: PoseModel, _ path: String) {
+    var model = model
+    for n in model.layers.indices {
+        model.layers[n].weights = model.layers[n].weights.map { ($0 * 10000).rounded() / 10000 }
+        model.layers[n].bias = model.layers[n].bias.map { ($0 * 10000).rounded() / 10000 }
+    }
+    try! JSONEncoder().encode(model).write(to: URL(fileURLWithPath: path))
+}
+if CommandLine.arguments[1] == "--refine" {
+    func read<T: Decodable>(_ type: T.Type, _ n: Int) -> T {
+        try! JSONDecoder().decode(type, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[n])))
+    }
+    let samples = read(SampleFile.self, 2).samples, old = read(PoseModel.self, 3)
+    let new = Trainer.train(old, base: samples, steps: 14000, rate: 0.001)
+    for k in [1, 0.65, 0.5] as [Float] {
+        let set = samples.map { s in Sample(name: s.name, pose: s.pose, q: Trainer.towardCamera(s.q, k)) }
+        print("пальцы короче до \(k): было \(Trainer.accuracy(old, set)), стало \(Trainer.accuracy(new, set))")
+    }
+    save(new, CommandLine.arguments[3])
+    exit(0)
+}
+
 let poseOf: [String: Pose] = [
     "one": .point, "mute": .point,
     "peace": .two, "peace_inverted": .two, "two_up": .two, "two_up_inverted": .two, "three2": .two,
@@ -55,7 +79,7 @@ func synthetic(_ s: [Sample], _ n: Int) -> [Sample] {
 }
 
 let train = real + synthetic(real, 500)
-var model = Trainer.train(Trainer.fresh(), base: train, steps: 10000, rate: 0.002)
+var model = Trainer.train(Trainer.fresh(), base: train, steps: 14000, rate: 0.002)
 
 func report(_ title: String, _ samples: [Sample]) {
     print(title)
@@ -67,10 +91,6 @@ func report(_ title: String, _ samples: [Sample]) {
 }
 report("Фото, которых сеть не видела", test)
 report("Составные позы из тех же фото", synthetic(test, 60))
-for n in model.layers.indices {
-    model.layers[n].weights = model.layers[n].weights.map { ($0 * 10000).rounded() / 10000 }
-    model.layers[n].bias = model.layers[n].bias.map { ($0 * 10000).rounded() / 10000 }
-}
-try! JSONEncoder().encode(model).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+save(model, CommandLine.arguments[2])
 let kept = Dictionary(grouping: train, by: \.pose).sorted { $0.key.rawValue < $1.key.rawValue }.flatMap { $0.value.shuffled().prefix(160) }
 try! JSONEncoder().encode(SampleFile(kept)).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))

@@ -128,7 +128,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var enabled = false // меняется и читается на главном потоке
     private var controlling = false // то же для потока камеры
 
+    // Из образа или прямо из «Загрузок» macOS запускает временную копию: разрешения и автозапуск у неё пропадут.
+    static func isTemporaryCopy(_ path: String) -> Bool { path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") }
+
+    private func askToInstall() {
+        let alert = NSAlert()
+        alert.messageText = "Перенесите HandControl в «Программы»"
+        alert.informativeText = "Сейчас открыта временная копия, macOS не запомнит её разрешения. Перетащите HandControl в папку «Программы» и откройте оттуда."
+        alert.addButton(withTitle: "Открыть «Программы»")
+        alert.addButton(withTitle: "Закрыть")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications")) }
+        NSApp.terminate(nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Self.isTemporaryCopy(Bundle.main.bundlePath) { askToInstall(); return }
         buildMenu()
         buildPanel()
         let write = !UserDefaults.standard.bool(forKey: Self.journalKey)

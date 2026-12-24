@@ -32,8 +32,28 @@ enum Trainer {
         return s * (-2 * log(u)).squareRoot() * cos(2 * .pi * v)
     }
 
+    // Пальцы направлены к камере: на картинке они короче, а ладонь прежняя. На фото набора такого почти нет,
+    // а перед экраном так держат руку постоянно.
+    static func towardCamera(_ q: Canonical, _ length: Float, spread: Float = 0) -> Canonical {
+        var r = q
+        for root in [5, 9, 13, 17] {
+            let k = min(1, length * Float.random(in: 1 - spread...1 + spread))
+            for j in root + 1...root + 3 { r[j] = q[root] + (q[j] - q[root]) * k }
+        }
+        return r
+    }
+
+    // У щипка большой и указательный должны сойтись, поэтому меняем только остальные пальцы и все сразу.
+    private static func swapFingers(_ a: Canonical, _ b: Canonical, _ pose: Pose) -> Canonical {
+        var r = a
+        let fingers = pose == .pinch ? [2, 3, 4] : (0..<5).filter { _ in Bool.random() }
+        for f in fingers { for j in 1 + f * 4...4 + f * 4 { r[j] = b[j] } }
+        return r
+    }
+
     // Чуть поворачивает, растягивает и дрожит точками: сеть не должна зависеть от таких мелочей.
-    static func augment(_ q: Canonical) -> [Float] {
+    static func augment(_ source: Canonical) -> [Float] {
+        let q = Bool.random() ? source : towardCamera(source, .random(in: 0.45...1), spread: 0.15)
         let turn = noise(0.12), sx = Float.random(in: 0.75...1.15), sy = Float.random(in: 0.75...1.15)
         return features(canonical(q.map { p in
             let x = p.x * sx, y = p.y * sy
@@ -67,7 +87,17 @@ enum Trainer {
             for b in 0..<batch {
                 let pose = poses[(b + step) % poses.count]
                 let s = (b % 2 == 0 ? mine[pose]?.randomElement() : nil) ?? groups[pose]!.randomElement()!
-                var acts = [augment(s.q)]
+                var hand = s.q
+                // Пальцы разных людей на одной ладони: жест тот же, а рука новая.
+                if Float.random(in: 0...1) < 0.4 { hand = swapFingers(hand, groups[pose]!.randomElement()!.q, pose) }
+                // Рука на полпути от одного жеста к другому: ответ тоже посередине, лишь бы не щипок.
+                var second = pose, blend: Float = 0
+                if pose != .pinch, Float.random(in: 0...1) < 0.2 {
+                    second = poses.filter { $0 != .pinch }.randomElement()!
+                    blend = .random(in: 0.2...0.8)
+                    hand = zip(hand, groups[second]!.randomElement()!.q).map { $0 + ($1 - $0) * blend }
+                }
+                var acts = [augment(hand)]
                 for (n, l) in model.layers.enumerated() {
                     var out = l.bias
                     let a = acts[n]
@@ -82,7 +112,10 @@ enum Trainer {
                 }
                 let peak = acts[3].max()!, e = acts[3].map { exp($0 - peak) }, sum = e.reduce(0, +)
                 var delta = e.map { $0 / sum }
-                for k in 0..<count { delta[k] -= k == s.pose.rawValue ? 1 - 0.01 * Float(count - 1) : 0.01 }
+                for k in 0..<count {
+                    let share = (k == pose.rawValue ? 1 - blend : 0) + (k == second.rawValue ? blend : 0)
+                    delta[k] -= 0.01 + share * (1 - 0.01 * Float(count))
+                }
                 for n in (0..<3).reversed() {
                     let l = model.layers[n], a = acts[n], bias = l.weights.count
                     var back = [Float](repeating: 0, count: l.inputs)
