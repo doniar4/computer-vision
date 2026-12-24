@@ -1,7 +1,7 @@
 import AppKit
 import Vision
 
-// Проверка без камеры и без настоящих кликов: рисуем движения руки и смотрим, что сделал бы движок.
+// Проверка без камеры и без настоящих кликов: водим рукой и смотрим, что сделал бы движок.
 private final class Log: Output {
     var events: [String] = []
     var moved = CGVector.zero
@@ -21,94 +21,148 @@ private final class Log: Output {
     func zoom(_ zoomIn: Bool) { if events.last != (zoomIn ? "in" : "out") { events.append(zoomIn ? "in" : "out") } }
 }
 
-private func makeHand(_ pose: Pose, x: Double, y: Double) -> Hand {
-    let size = 0.2
-    var p = [CGPoint](repeating: .zero, count: 21)
-    let straight: Int
-    switch pose {
-    case .point: straight = 1
-    case .two: straight = 2
-    case .three: straight = 3
-    case .fist: straight = 0
-    default: straight = 4
+// Формы рук с настоящих фото: x и y каждой точки, ладонь длиной около единицы.
+private let shapes: [Pose: [Double]] = [
+    .point: [
+        0.0, 0.0, -0.42, -0.29, -0.66, -0.76, -0.56, -1.18, -0.1, -1.47, -0.44, -1.07, -0.49, -1.66, -0.49,
+        -2.0, -0.47, -2.33, -0.14, -1.02, -0.11, -1.47, -0.16, -1.08, -0.18, -0.72, 0.13, -0.9, 0.13, -1.21,
+        0.03, -0.8, -0.05, -0.44, 0.45, -0.78, 0.4, -1.08, 0.26, -0.78, 0.17, -0.48,
+    ],
+    .two: [
+        0.0, 0.0, -0.3, -0.13, -0.42, -0.46, -0.23, -0.76, 0.09, -1.0, -0.42, -1.08, -0.65, -1.52, -0.79, -1.8,
+        -0.91, -2.14, -0.11, -1.1, -0.04, -1.68, 0.01, -2.05, 0.12, -2.42, 0.14, -0.93, 0.25, -1.14, 0.13,
+        -0.73, -0.02, -0.41, 0.39, -0.69, 0.44, -0.9, 0.28, -0.63, 0.15, -0.39,
+    ],
+    .three: [
+        -0.0, 0.0, -0.22, -0.32, -0.3, -0.71, -0.02, -0.91, 0.36, -1.0, -0.4, -1.04, -0.53, -1.43, -0.59, -1.69,
+        -0.64, -1.98, -0.12, -1.05, -0.19, -1.5, -0.24, -1.79, -0.28, -2.05, 0.12, -0.97, 0.2, -1.37, 0.2,
+        -1.65, 0.17, -1.71, 0.39, -0.76, 0.41, -1.06, 0.32, -0.95, 0.23, -0.76,
+    ],
+    .pinch: [
+        -0.0, 0.0, -0.34, -0.19, -0.62, -0.41, -0.84, -0.59, -0.92, -0.85, -0.23, -0.89, -0.38, -1.14, -0.63,
+        -1.01, -0.79, -0.8, -0.11, -1.03, -0.15, -1.57, -0.2, -1.91, -0.24, -2.18, 0.07, -1.05, 0.08, -1.52,
+        0.08, -1.88, 0.04, -2.13, 0.26, -0.96, 0.4, -1.26, 0.49, -1.53, 0.59, -1.82,
+    ],
+    .horns: [
+        -0.0, 0.0, -0.38, -0.25, -0.58, -0.64, -0.46, -0.99, -0.14, -1.2, -0.46, -1.02, -0.46, -1.52, -0.48,
+        -1.82, -0.47, -2.17, -0.13, -0.97, -0.02, -1.44, -0.1, -1.1, -0.16, -0.7, 0.15, -0.9, 0.24, -1.25, 0.1,
+        -0.84, 0.01, -0.51, 0.44, -0.89, 0.58, -1.25, 0.64, -1.51, 0.7, -1.85,
+    ],
+    .palm: [
+        0.0, 0.0, -0.35, -0.13, -0.64, -0.46, -0.93, -0.68, -1.16, -0.84, -0.37, -1.02, -0.52, -1.46, -0.58,
+        -1.73, -0.6, -2.0, -0.1, -1.05, -0.14, -1.59, -0.14, -1.92, -0.14, -2.18, 0.12, -0.97, 0.17, -1.43,
+        0.21, -1.78, 0.23, -2.07, 0.35, -0.8, 0.56, -1.08, 0.72, -1.28, 0.83, -1.47,
+    ],
+    .fist: [
+        -0.0, 0.0, -0.6, -0.35, -0.89, -0.72, -0.91, -1.22, -0.7, -1.66, -0.53, -1.09, -0.48, -1.45, -0.48,
+        -1.12, -0.52, -0.87, -0.13, -1.01, -0.07, -1.33, -0.13, -0.87, -0.23, -0.7, 0.19, -0.89, 0.26, -1.21,
+        0.19, -0.75, 0.05, -0.56, 0.47, -0.72, 0.53, -1.04, 0.48, -0.74, 0.36, -0.56,
+    ],
+]
+
+private func shape(_ pose: Pose) -> Hand {
+    let v = shapes[pose]!, p = (0..<21).map { CGPoint(x: v[$0 * 2], y: v[$0 * 2 + 1]) }
+    let c = [5, 9, 13, 17].reduce(CGPoint.zero) { CGPoint(x: $0.x + p[$1].x / 4, y: $0.y + p[$1].y / 4) }
+    return p.map { CGPoint(x: $0.x - c.x, y: $0.y - c.y) }
+}
+
+// Одна рука, которую ведут по кадру. Поза меняется за три кадра, точки слегка шумят.
+private struct Actor {
+    var x: Double, y: Double
+    var form = shape(.palm)
+    var noise = 0.012 // в длинах ладони
+
+    mutating func hand(_ pose: Pose) -> Hand {
+        let goal = shape(pose), size = 0.16
+        form = zip(form, goal).map { CGPoint(x: $0.x + ($1.x - $0.x) * 0.5, y: $0.y + ($1.y - $0.y) * 0.5) }
+        return form.map {
+            CGPoint(x: x + ($0.x + .random(in: -noise...noise)) * size, y: y + ($0.y + .random(in: -noise...noise)) * size)
+        }
     }
-    p[4] = straight == 4 ? CGPoint(x: -1.1, y: -0.8) : CGPoint(x: -0.1, y: -0.8)
-    for f in 0..<4 {
-        let fx = -0.3 + Double(f) * 0.2, up = f < straight
-        p[5 + f * 4] = CGPoint(x: fx, y: -1)
-        p[6 + f * 4] = CGPoint(x: fx, y: -1.4)
-        p[7 + f * 4] = CGPoint(x: fx, y: up ? -1.7 : -1.1)
-        p[8 + f * 4] = CGPoint(x: fx, y: up ? -1.95 : -0.8)
-    }
-    if pose == .pinch { p[4] = CGPoint(x: -0.6, y: -1.4); p[8] = CGPoint(x: -0.55, y: -1.45) }
-    if pose == .rightPinch { p[4] = CGPoint(x: -0.3, y: -1.5); p[12] = CGPoint(x: -0.25, y: -1.5); p[8].x = -0.7 }
-    return p.map { CGPoint(x: x + $0.x * size, y: y + $0.y * size) }
 }
 
 func runSelfTest() -> Bool {
+    let model = PoseModel.load(), aspect = 4.0 / 3
     var ok = true
-    // Каждый шаг: поза, кадров, сдвиг за шаг по x и y. nil — руки в кадре нет.
-    func check(_ name: String, _ steps: [(Pose?, Int, Double, Double)], _ expected: [String],
+    func result(_ pass: Bool, _ name: String, _ details: Any...) {
+        ok = ok && pass
+        print(pass ? "✓" : "✗", name, details.map { "\($0)" }.joined(separator: " "))
+    }
+
+    // Каждый шаг: поза, кадров, сдвиг за шаг по x и y в длинах ладони. nil — руки в кадре нет.
+    func check(_ name: String, _ steps: [(Pose?, Int, Double, Double)], _ expected: [String], from start: (Double, Double) = (0.67, 0.55),
                _ extra: (CGVector, CGVector) -> Bool = { _, _ in true }) {
-        let log = Log(), engine = GestureEngine(output: log)
-        var x = 0.9, y = 0.6, t = 0.0
+        let log = Log(), engine = GestureEngine(model: model, output: log)
+        var actor = Actor(x: start.0, y: start.1), t = 0.0
         for (pose, frames, dx, dy) in steps {
             for _ in 0..<frames {
                 t += 1.0 / 30
-                x += dx / Double(frames); y += dy / Double(frames)
-                engine.process(pose.map { [makeHand($0, x: x, y: y)] } ?? [], at: t)
+                actor.x += dx * 0.16 / Double(frames); actor.y += dy * 0.16 / Double(frames)
+                engine.process(pose.map { [actor.hand($0)] } ?? [], aspect: aspect, at: t)
             }
         }
-        let pass = log.events == expected && extra(log.moved, log.scrolled)
-        ok = ok && pass
-        print(pass ? "✓" : "✗", name, log.events, "курсор", Int(log.moved.dx), Int(log.moved.dy),
-              "прокрутка", Int(log.scrolled.dx), Int(log.scrolled.dy))
+        result(log.events == expected && extra(log.moved, log.scrolled), name, log.events, "курсор", Int(log.moved.dx), Int(log.moved.dy),
+               "прокрутка", Int(log.scrolled.dx), Int(log.scrolled.dy))
     }
-    let point: (Pose?, Int, Double, Double) = (.point, 10, 0, 0)
-    check("курсор вправо", [point, (.point, 20, 0.3, 0)], []) { m, _ in m.dx > 300 && abs(m.dy) < 5 }
-    check("клик не сдвигает курсор", [point, (.pinch, 6, 0.01, 0), point], ["down", "up"]) { m, _ in abs(m.dx) < 5 }
-    check("двойной клик", [point, (.pinch, 4, 0, 0), (.point, 4, 0, 0), (.pinch, 4, 0, 0), point], ["down", "up", "down", "up"])
-    check("перетаскивание", [point, (.pinch, 20, 0.3, 0), point], ["down", "drag", "up"]) { m, _ in m.dx > 200 }
-    check("рука пропала при перетаскивании", [point, (.pinch, 20, 0.2, 0), (nil, 15, 0, 0)], ["down", "drag", "up"])
-    check("правый клик", [point, (.rightPinch, 8, 0, 0), point], ["right"])
-    check("прокрутка вниз рукой", [(.two, 10, 0, 0), (.two, 20, 0, 0.2), (.palm, 6, 0, 0)], ["scroll", "scrollEnd"]) { m, s in s.dy > 200 && s.dx == 0 && m.dx == 0 }
-    check("три пальца влево", [(.three, 8, 0, 0), (.three, 15, -0.3, 0)], ["left"])
-    check("три пальца вправо", [(.three, 8, 0, 0), (.three, 15, 0.3, 0)], ["right"])
-    check("три пальца вверх", [(.three, 8, 0, 0), (.three, 15, 0, -0.3)], ["up"])
-    check("три пальца вниз", [(.three, 8, 0, 0), (.three, 15, 0, 0.3)], ["down"])
-    check("ладонь и кулак ничего не делают", [(.palm, 20, 0.4, 0.1), (.fist, 20, -0.4, 0)], []) { m, _ in m.dx == 0 }
+    let point: (Pose?, Int, Double, Double) = (.point, 12, 0, 0)
+    check("неподвижная рука не дрожит", [point, (.point, 150, 0, 0)], []) { m, _ in hypot(m.dx, m.dy) < 15 }
+    check("два с половиной хода ладони — больше половины экрана", [point, (.point, 25, 2.5, 0)], []) { m, _ in m.dx > 750 && abs(m.dy) < 40 }
+    check("клик не сдвигает курсор", [point, (.pinch, 9, 0, 0), point], ["down", "up"]) { m, _ in hypot(m.dx, m.dy) < 15 }
+    check("двойной клик", [point, (.pinch, 6, 0, 0), (.point, 6, 0, 0), (.pinch, 6, 0, 0), point], ["down", "up", "down", "up"])
+    check("перетаскивание", [point, (.pinch, 8, 0, 0), (.pinch, 25, 2, 0), point], ["down", "drag", "up"]) { m, _ in m.dx > 400 }
+    check("рука пропала при перетаскивании", [point, (.pinch, 25, 1.5, 0), (nil, 15, 0, 0)], ["down", "drag", "up"])
+    check("правый клик", [point, (.horns, 12, 0, 0), point], ["right"]) { m, _ in hypot(m.dx, m.dy) < 15 }
+    check("прокрутка вниз", [(.two, 10, 0, 0), (.two, 20, 0, 1), (.fist, 8, 0, 0)], ["scroll", "scrollEnd"]) { m, s in s.dy > 400 && abs(s.dx) < 60 && m.dx == 0 }
+    check("прокрутка вверх", [(.two, 10, 0, 0), (.two, 20, 0, -1), (.fist, 8, 0, 0)], ["scroll", "scrollEnd"]) { _, s in s.dy < -400 }
+    check("три пальца влево", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 12, -0.9, 0), (.fist, 8, 0, 0)], ["left"])
+    check("три пальца вправо", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 12, 0.9, 0), (.fist, 8, 0, 0)], ["right"])
+    check("три пальца вверх", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 12, 0, -0.9), (.fist, 8, 0, 0)], ["up"])
+    check("три пальца вниз", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 12, 0, 0.9), (.fist, 8, 0, 0)], ["down"])
+    check("долгое движение листает два стола", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 45, -2.6, 0), (.fist, 8, 0, 0)], ["left", "left"], from: (1, 0.55))
+    check("распрямление пальцев ничего не листает", [(.fist, 8, 0, 0), (.three, 25, 0, 0), (.fist, 8, 0, 0)], [])
+    check("распрямление пальцев не прокручивает", [(.fist, 8, 0, 0), (.two, 25, 0, 0), (.fist, 8, 0, 0)], ["scroll", "scrollEnd"]) { _, s in abs(s.dy) < 60 }
+    check("ладонь и кулак ничего не делают", [(.palm, 20, 2, 0.5), (.fist, 20, -2, 0)], []) { m, _ in m.dx == 0 }
     check("дрогнувший кадр не кликает", [point, (.pinch, 1, 0, 0), point], [])
+    // Рука дошла до края и замерла: курсор и страница продолжают движение.
+    check("у правого края курсор едет дальше", [point, (.point, 10, 1.6, 0), (.point, 40, 0, 0)], [], from: (0.95, 0.55)) { m, _ in m.dx > 1000 }
+    check("у нижнего края прокрутка идёт дальше", [(.two, 10, 0, 0), (.two, 10, 0, 1.2), (.two, 40, 0, 0), (.fist, 8, 0, 0)],
+          ["scroll", "scrollEnd"], from: (0.67, 0.62)) { _, s in s.dy > 1400 }
+    check("назад от края — сразу назад", [point, (.point, 10, 1.6, 0), (.point, 12, -1.2, 0), (.point, 20, 0, 0)], [], from: (0.95, 0.55)) { m, _ in m.dx < 700 }
+    check("рука просто лежит у края", [(.point, 90, 0, 0)], [], from: (1.15, 0.55)) { m, _ in abs(m.dx) < 15 }
 
     func zoom(_ name: String, from a: Double, to b: Double, _ expected: [String]) {
-        let log = Log(), engine = GestureEngine(output: log)
-        var t = 0.0
+        let log = Log(), engine = GestureEngine(model: model, output: log)
+        var left = Actor(x: 0, y: 0.55), right = Actor(x: 0, y: 0.55), t = 0.0
         func frame(_ l: Pose, _ r: Pose, _ gap: Double) {
             t += 1.0 / 30
-            engine.process([makeHand(l, x: 0.9 - gap / 2, y: 0.6), makeHand(r, x: 0.9 + gap / 2, y: 0.6)], at: t)
+            left.x = 0.67 - gap / 2; right.x = 0.67 + gap / 2
+            engine.process([left.hand(l), right.hand(r)], aspect: aspect, at: t)
         }
-        for _ in 0..<10 { frame(.point, .point, a) }
+        for _ in 0..<12 { frame(.point, .point, a) }
         for _ in 0..<3 { frame(.pinch, .point, a) } // руки сводят пальцы не одновременно
         for i in 0...30 { frame(.pinch, .pinch, a + (b - a) * Double(i) / 30) }
         for _ in 0..<4 { frame(.pinch, .palm, b) }
         for _ in 0..<10 { frame(.palm, .palm, b) }
-        let pass = log.events == expected
-        ok = ok && pass
-        print(pass ? "✓" : "✗", name, log.events)
+        result(log.events == expected, name, log.events)
     }
-    zoom("две руки в стороны", from: 0.5, to: 1.1, ["in"])
-    zoom("две руки навстречу", from: 1.1, to: 0.5, ["out"])
+    zoom("две руки в стороны", from: 0.4, to: 0.9, ["in"])
+    zoom("две руки навстречу", from: 0.9, to: 0.4, ["out"])
     print(ok ? "Все проверки пройдены" : "Есть ошибки")
     return ok
 }
 
-// --image a.jpg b.jpg: что видит распознавание на настоящих фото.
+// --image a.jpg b.jpg: что видит программа на настоящих фото.
 func describeImages(_ paths: ArraySlice<String>) {
-    let detector = HandDetector()
+    let detector = HandDetector(), model = PoseModel.load()
     for path in paths {
         guard let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             print(path, "не открывается"); continue
         }
         let hands = detector.hands(using: VNImageRequestHandler(cgImage: image), aspect: Double(image.width) / Double(image.height))
-        print((path as NSString).lastPathComponent, hands.map { classify($0, previous: .none).rawValue })
+        let names = hands.map { hand -> String in
+            let p = model.predict(features(canonical(hand)))
+            return Pose(rawValue: p.indices.max { p[$0] < p[$1] }!)!.title
+        }
+        print((path as NSString).lastPathComponent, names)
     }
 }
