@@ -35,7 +35,16 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var palmFlow = PalmFlow()
     private let detector = HandDetector()
 
+    private var isReady = false
+
     func start() throws {
+        if !isReady { try configure(); isReady = true }
+        queue.async { if !self.session.isRunning { self.session.startRunning() } }
+    }
+
+    func stop() { queue.async { if self.session.isRunning { self.session.stopRunning() } } }
+
+    private func configure() throws {
         guard let device = AVCaptureDevice.default(for: .video) else {
             throw NSError(domain: "camera", code: 1, userInfo: [NSLocalizedDescriptionKey: "Камера не найдена"])
         }
@@ -64,7 +73,6 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         if session.canAddOutput(output) { session.addOutput(output) }
         session.commitConfiguration()
-        queue.async { self.session.startRunning() }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {

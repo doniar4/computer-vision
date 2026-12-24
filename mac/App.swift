@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import ServiceManagement
 
 private let help = """
 Все движения — кистью целиком
@@ -112,13 +113,14 @@ final class PreviewView: NSView {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let idleText = "Выключено, камера не работает. Нажмите ⌃⌥X"
     private let camera = HandCamera()
     private let mouse = Mouse()
     private lazy var engine = GestureEngine(model: PoseModel.load(), output: mouse) // только на потоке камеры
     private var lesson: Lesson? // только на потоке камеры
     private let hud = HUD()
     private lazy var preview = PreviewView(session: camera.session)
-    private let status = NSTextField(labelWithString: "Запускаю камеру…")
+    private let status = NSTextField(labelWithString: AppDelegate.idleText)
     private let toggleButton = NSButton(title: "", target: nil, action: nil)
     private let lessonButton = NSButton(title: "Обучить на моей руке", target: nil, action: nil)
     private var forgetItem: NSMenuItem!
@@ -128,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var toggleItem: NSMenuItem!
     private var hotKey: EventHotKeyRef?
     private var waitTimer: Timer?
-    private var didReset = false
+    private var loginItem: NSMenuItem!
     private var activity: NSObjectProtocol?
     private var enabled = false // меняется и читается на главном потоке
     private var controlling = false // то же для потока камеры
@@ -139,9 +141,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
         refresh()
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Жесты")
-        AVCaptureDevice.requestAccess(for: .video) { granted in
-            DispatchQueue.main.async { granted ? self.startCamera() : self.cameraDenied() }
-        }
+        camera.onFrame = { [weak self] hands, flow, time, aspect in self?.handle(hands, flow, time, aspect) }
+        // При автозапуске ждём молча, окно не нужно.
+        if SMAppService.mainApp.status != .enabled || !AXIsProcessTrusted() { showPanel() }
+    }
+
+    // Программу открыли ещё раз из Finder: показываем окно.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showPanel()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -149,19 +157,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouse.flush() // не оставляем кнопку мыши нажатой
     }
 
-    private func startCamera() {
-        camera.onFrame = { [weak self] hands, flow, time, aspect in self?.handle(hands, flow, time, aspect) }
-        do {
-            try camera.start()
-            preview.mirror()
-            status.stringValue = "Покажите руку"
-        } catch {
-            status.stringValue = error.localizedDescription
+    // Камера работает, только пока включено управление или идёт урок.
+    private func startCamera(then action: @escaping () -> Void) {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                guard granted else { self.cameraDenied(); return }
+                do {
+                    try self.camera.start()
+                    self.preview.mirror()
+                    self.status.stringValue = "Покажите руку"
+                    action()
+                } catch {
+                    self.status.stringValue = error.localizedDescription
+                    self.showPanel()
+                }
+            }
         }
     }
 
     private func cameraDenied() {
+        busy = false
+        lessonButton.isEnabled = true
+        toggleButton.isEnabled = true
         status.stringValue = "Нет доступа к камере. Включите его в настройках и запустите программу снова."
+        showPanel()
         openSettings("Privacy_Camera")
     }
 
@@ -187,8 +206,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DispatchQueue.main.async {
             if self.enabled, let mark { self.hud.show(mark.symbol, key: mark.key, part: mark.part) }
+            guard self.enabled || self.busy else { return } // последний кадр после выключения
             self.preview.show(hands, aspect: aspect)
-            if self.waitTimer == nil, !self.busy { self.status.stringValue = text }
+            if self.enabled { self.status.stringValue = text }
         }
     }
 
@@ -200,7 +220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         busy = true
         lessonButton.isEnabled = false
         toggleButton.isEnabled = false
-        camera.queue.async { self.lesson = Lesson() }
+        showPanel()
+        startCamera { self.camera.queue.async { self.lesson = Lesson() } }
     }
 
     // Поток камеры
@@ -215,8 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard case .finished = event else { return }
         self.lesson = nil
+        camera.stop()
         DispatchQueue.main.async {
             self.hud.clear()
+            self.preview.show([], aspect: aspect)
             self.status.stringValue = "Учусь на вашей руке, это несколько секунд…"
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -237,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
                     self.busy = false
                     self.lessonButton.isEnabled = true
+                    if !self.enabled { self.status.stringValue = Self.idleText }
                 }
             }
         }
@@ -254,10 +278,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard toggleButton.isEnabled else { return }
         if enabled { setEnabled(false); return }
         if AXIsProcessTrusted() { setEnabled(true); return }
-        // Запись от прошлой сборки не даёт macOS показать запрос, поэтому убираем её.
-        // Только один раз за запуск: повторный сброс стёр бы уже новую запись.
-        if !didReset {
-            didReset = true
+        // Доступ, выданный программе с другой подписью, мешает macOS показать запрос: убираем его.
+        // Подпись не менялась — ничего не трогаем, иначе стёрли бы действующее разрешение.
+        let signature = Self.signature(), key = "accessibilitySignature"
+        if signature != UserDefaults.standard.string(forKey: key) {
+            UserDefaults.standard.set(signature, forKey: key)
             let reset = Process()
             reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             reset.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier!]
@@ -266,6 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         openSettings("Privacy_Accessibility")
+        showPanel()
         status.stringValue = "Настройки → Конфиденциальность и безопасность → Универсальный доступ: включите HandControl"
         waitTimer?.invalidate()
         waitTimer = .scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
@@ -273,7 +299,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // По этому требованию macOS решает, та же это программа или другая.
+    private static func signature() -> String {
+        var code: SecCode?, file: SecStaticCode?, requirement: SecRequirement?, text: CFString?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &file) == errSecSuccess, let file,
+              SecCodeCopyDesignatedRequirement(file, [], &requirement) == errSecSuccess, let requirement,
+              SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text else { return "" }
+        return text as String
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch {
+            status.stringValue = "Автозапуск: \(error.localizedDescription)"
+            showPanel()
+        }
+        refresh()
+    }
+
     private func setEnabled(_ on: Bool) {
+        if on, !camera.session.isRunning || !enabled {
+            waitTimer?.invalidate()
+            waitTimer = nil
+            startCamera { self.apply(true) }
+        } else {
+            apply(on)
+        }
+    }
+
+    private func apply(_ on: Bool) {
+        let changed = on != enabled
         waitTimer?.invalidate()
         waitTimer = nil
         enabled = on
@@ -282,7 +340,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.controlling = on
             self.engine.reset()
         }
-        if !on { hud.clear() }
+        if !on {
+            camera.stop()
+            preview.show([], aspect: 4.0 / 3)
+            status.stringValue = Self.idleText
+        }
+        // Видно, что сочетание сработало, даже если окно закрыто.
+        if changed { hud.show(on ? "hand.point.up.left.fill" : "hand.raised.slash.fill", key: on ? "on" : "off", part: nil) }
         refresh()
     }
 
@@ -291,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleButton.title = title
         toggleItem.title = title
         forgetItem.isHidden = !FileManager.default.fileExists(atPath: PoseModel.personalURL.path)
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         statusItem.button?.image = NSImage(systemSymbolName: enabled ? "hand.point.up.left.fill" : "hand.raised",
                                            accessibilityDescription: enabled ? "Жесты включены" : "Жесты выключены")
     }
@@ -316,11 +381,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
-        toggleItem = menu.addItem(withTitle: "", action: #selector(toggle), keyEquivalent: "g")
+        toggleItem = menu.addItem(withTitle: "", action: #selector(toggle), keyEquivalent: "x")
         toggleItem.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(withTitle: "Показать окно", action: #selector(showPanel), keyEquivalent: "")
         menu.addItem(withTitle: "Обучить на моей руке", action: #selector(startLesson), keyEquivalent: "")
         forgetItem = menu.addItem(withTitle: "Забыть мою руку", action: #selector(forgetLesson), keyEquivalent: "")
+        loginItem = menu.addItem(withTitle: "Запускать при входе в систему", action: #selector(toggleLogin), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Завершить", action: #selector(NSApplication.terminate), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate) { item.target = self }
@@ -341,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.font = .systemFont(ofSize: 14, weight: .semibold)
         status.lineBreakMode = .byWordWrapping
         status.maximumNumberOfLines = 3
-        let hint = NSTextField(labelWithString: "⌃⌥G — включить или выключить из любой программы")
+        let hint = NSTextField(labelWithString: "⌃⌥X — включить или выключить из любой программы")
         let list = NSTextField(wrappingLabelWithString: help)
         for label in [hint, list] {
             label.font = .systemFont(ofSize: 11)
@@ -369,17 +435,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let area = NSScreen.main?.visibleFrame {
             panel.setFrameTopLeftPoint(CGPoint(x: area.maxX - panel.frame.width - 16, y: area.maxY - 16))
         }
-        panel.orderFrontRegardless()
     }
 
-    // ⌃⌥G работает из любой программы и не требует разрешений.
+    // ⌃⌥X работает из любой программы и не требует разрешений.
     private func registerHotKey() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, data in
             Unmanaged<AppDelegate>.fromOpaque(data!).takeUnretainedValue().toggle()
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
-        RegisterEventHotKey(UInt32(kVK_ANSI_G), UInt32(controlKey | optionKey),
+        let result = RegisterEventHotKey(UInt32(kVK_ANSI_X), UInt32(controlKey | optionKey),
                             EventHotKeyID(signature: 0x48414E44, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        if result != noErr { status.stringValue = "Сочетание ⌃⌥X занято другой программой. Включайте кнопкой ниже." }
     }
 }
