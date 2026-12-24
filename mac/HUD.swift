@@ -41,9 +41,7 @@ final class HUD {
         guard key != shown || part != nil else { return }
         if key != shown {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            if let area = NSScreen.main?.visibleFrame {
-                panel.setFrameOrigin(CGPoint(x: area.midX - size.width / 2, y: area.minY + 40))
-            }
+            place(nearCursor: part != nil)
             shown = key
         }
         panel.orderFrontRegardless()
@@ -51,6 +49,19 @@ final class HUD {
         let work = DispatchWorkItem { [weak self] in self?.panel.orderOut(nil) }
         hide = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+    }
+
+    // Пока жест удерживают, смотрят на курсор: полоску показываем рядом с ним. Остальное — внизу экрана.
+    private func place(nearCursor: Bool) {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        guard let area = screen?.visibleFrame else { return }
+        var spot = CGPoint(x: area.midX - size.width / 2, y: area.minY + 40)
+        if nearCursor {
+            spot.x = mouse.x + 28 + size.width < area.maxX ? mouse.x + 28 : mouse.x - 28 - size.width
+            spot.y = min(max(mouse.y - size.height / 2, area.minY), area.maxY - size.height)
+        }
+        panel.setFrameOrigin(spot)
     }
 
     func clear() {
@@ -71,7 +82,8 @@ extension Pose {
         case .palm: return "hand.raised.fill"
         case .fist: return "pause.fill"
         case .thumb: return "hand.thumbsup.fill"
-        case .call: return "menubar.dock.rectangle"
+        case .call: return "speaker.wave.2.fill"
+        case .four: return "macwindow.on.rectangle"
         }
     }
 }

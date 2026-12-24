@@ -3,21 +3,6 @@ import AVFoundation
 import Carbon.HIToolbox
 import ServiceManagement
 
-private let help = """
-Все движения — кистью целиком
-☝️  Курсор
-🤏  Свести и отпустить — клик, два раза — двойной
-🤏  Свести и вести — перетаскивание, выделение
-🤏  Свести и подержать — правый клик (или 🤘 сразу)
-✌️  Прокрутка во все стороны
-Три пальца вбок — рабочие столы
-Три пальца вверх / вниз — Mission Control / окна программы
-👍 / 👎  Подержать — вперёд / назад
-🤙  Подержать — показать рабочий стол
-🤏🤏  Две руки врозь / вместе — масштаб
-✋ или ✊  Пауза: можно переставить руку
-"""
-
 private let bones: [[Int]] = [
     [0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12],
     [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [0, 17],
@@ -113,16 +98,22 @@ final class PreviewView: NSView {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let idleText = "Выключено, камера не работает. Нажмите ⌃⌥X"
+    private static let lessonTitle = "Обучить на моей руке (1 минута)"
+    private static let idleText = "Выключено. Нажмите ⌃⌥X"
     private let camera = HandCamera()
     private let mouse = Mouse()
-    private lazy var engine = GestureEngine(model: PoseModel.load(), output: mouse) // только на потоке камеры
+    private lazy var journal = Journal(next: mouse) // только на потоке камеры
+    private lazy var engine = GestureEngine(model: PoseModel.load(), output: journal) // только на потоке камеры
     private var lesson: Lesson? // только на потоке камеры
+    private var lastHand = 0.0 // то же: когда последний раз видели руку
+    private static let idleLimit = 600.0 // секунд без рук, после которых выключаемся сами
     private let hud = HUD()
+    private let ring = Ring()
+    private let list = GestureList(width: 336)
     private lazy var preview = PreviewView(session: camera.session)
     private let status = NSTextField(labelWithString: AppDelegate.idleText)
     private let toggleButton = NSButton(title: "", target: nil, action: nil)
-    private let lessonButton = NSButton(title: "Обучить на моей руке", target: nil, action: nil)
+    private let lessonButton = NSButton(title: AppDelegate.lessonTitle, target: nil, action: nil)
     private var forgetItem: NSMenuItem!
     private var busy = false // идёт урок: строку состояния занимает он
     private var panel: NSPanel!
@@ -131,6 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: EventHotKeyRef?
     private var waitTimer: Timer?
     private var loginItem: NSMenuItem!
+    private var journalItem: NSMenuItem!
+    private static let journalKey = "journalOff"
     private var activity: NSObjectProtocol?
     private var enabled = false // меняется и читается на главном потоке
     private var controlling = false // то же для потока камеры
@@ -138,10 +131,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         buildPanel()
+        let write = !UserDefaults.standard.bool(forKey: Self.journalKey)
+        camera.queue.async { self.journal.isOn = write }
         registerHotKey()
         refresh()
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Жесты")
         camera.onFrame = { [weak self] hands, flow, time, aspect in self?.handle(hands, flow, time, aspect) }
+        // Экран погас, заблокирован или Mac засыпает: камера не должна работать впустую.
+        let off: (Notification) -> Void = { [weak self] _ in if self?.enabled == true { self?.setEnabled(false) } }
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: off)
+        }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: off)
         // При автозапуске ждём молча, окно не нужно.
         if SMAppService.mainApp.status != .enabled || !AXIsProcessTrusted() { showPanel() }
     }
@@ -153,7 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        camera.queue.sync { engine.reset() }
+        camera.queue.sync {
+            engine.reset()
+            journal.flush()
+        }
         mouse.flush() // не оставляем кнопку мыши нажатой
     }
 
@@ -176,9 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cameraDenied() {
-        busy = false
-        lessonButton.isEnabled = true
-        toggleButton.isEnabled = true
+        endLesson()
         status.stringValue = "Нет доступа к камере. Включите его в настройках и запустите программу снова."
         showPanel()
         openSettings("Privacy_Camera")
@@ -188,9 +190,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handle(_ hands: [Hand], _ flow: Flow, _ time: Double, _ aspect: Double) {
         if let lesson { teach(lesson, hands, time, aspect); return }
         var text = "Покажите руку"
+        var shown: Pose?
+        var pinchPart: Double?
         var mark: (symbol: String, key: String, part: Double?)?
         if controlling {
+            // Пока печатают, руки мелькают перед камерой: жесты не слушаем.
+            if mouse.isTyping {
+                engine.reset()
+                DispatchQueue.main.async {
+                    self.ring.hide()
+                    self.preview.show(hands, aspect: aspect)
+                }
+                return
+            }
+            if !hands.isEmpty || lastHand == 0 { lastHand = time }
+            if time - lastHand > Self.idleLimit {
+                lastHand = 0
+                DispatchQueue.main.async { if self.enabled { self.setEnabled(false) } }
+                return
+            }
             withoutActuallyEscaping(flow) { engine.process(hands, aspect: aspect, flow: $0, at: time) }
+            journal.frame(engine.primary, at: time)
+            shown = engine.primary?.pose
+            pinchPart = engine.pinchPart
             if engine.isZooming {
                 text = "Две руки: масштаб"
                 mark = ("plus.magnifyingglass", "zoom", nil)
@@ -205,9 +227,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             text = engine.model.best(features(canonical(hand.points))).title
         }
         DispatchQueue.main.async {
+            if self.enabled, let pinchPart { self.ring.show(pinchPart) } else { self.ring.hide() }
             if self.enabled, let mark { self.hud.show(mark.symbol, key: mark.key, part: mark.part) }
             guard self.enabled || self.busy else { return } // последний кадр после выключения
-            self.preview.show(hands, aspect: aspect)
+            self.list.highlight(shown)
+            if self.panel.isVisible { self.preview.show(hands, aspect: aspect) }
             if self.enabled { self.status.stringValue = text }
         }
     }
@@ -215,13 +239,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Урок
 
     @objc private func startLesson() {
-        guard !busy else { return }
+        if busy { cancelLesson(); return }
         setEnabled(false)
         busy = true
-        lessonButton.isEnabled = false
+        lessonButton.title = "Прервать обучение"
         toggleButton.isEnabled = false
         showPanel()
         startCamera { self.camera.queue.async { self.lesson = Lesson() } }
+    }
+
+    // Прервать можно, пока идёт запись. Само обучение длится пару секунд, его не трогаем.
+    private func cancelLesson() {
+        camera.queue.async {
+            guard self.lesson != nil else { return }
+            self.lesson = nil
+            self.camera.stop()
+            DispatchQueue.main.async {
+                self.hud.clear()
+                self.endLesson()
+                self.preview.show([], aspect: 4.0 / 3)
+            }
+        }
+    }
+
+    private func endLesson() {
+        busy = false
+        lessonButton.title = Self.lessonTitle
+        lessonButton.isEnabled = true
+        toggleButton.isEnabled = true
+        if !enabled { status.stringValue = Self.idleText }
     }
 
     // Поток камеры
@@ -239,6 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         camera.stop()
         DispatchQueue.main.async {
             self.hud.clear()
+            self.lessonButton.isEnabled = false
             self.preview.show([], aspect: aspect)
             self.status.stringValue = "Учусь на вашей руке, это несколько секунд…"
         }
@@ -257,11 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.toggleButton.isEnabled = true
                 self.refresh()
                 // Даём прочитать итог, потом строка снова показывает жесты.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                    self.busy = false
-                    self.lessonButton.isEnabled = true
-                    if !self.enabled { self.status.stringValue = Self.idleText }
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { self.endLesson() }
             }
         }
     }
@@ -275,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Управление
 
     @objc private func toggle() {
-        guard toggleButton.isEnabled else { return }
+        if busy, !toggleButton.isEnabled { cancelLesson(); return } // ⌃⌥X во время урока прерывает его
         if enabled { setEnabled(false); return }
         if AXIsProcessTrusted() { setEnabled(true); return }
         // Доступ, выданный программе с другой подписью, мешает macOS показать запрос: убираем его.
@@ -309,6 +352,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return text as String
     }
 
+    // MARK: Журнал
+
+    @objc private func toggleJournal() {
+        let off = !UserDefaults.standard.bool(forKey: Self.journalKey)
+        UserDefaults.standard.set(off, forKey: Self.journalKey)
+        camera.queue.async {
+            self.journal.flush()
+            self.journal.isOn = !off
+        }
+        refresh()
+    }
+
+    @objc private func showJournal() {
+        camera.queue.async {
+            self.journal.flush()
+            let text = JournalReport(Journal.read()).text
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.messageText = "Журнал жестов"
+                alert.informativeText = text + "\n\nХранится только на этом Mac. Видео в нём нет."
+                alert.addButton(withTitle: "Закрыть")
+                alert.addButton(withTitle: "Стереть журнал")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertSecondButtonReturn { self.camera.queue.async { self.journal.erase() } }
+            }
+        }
+    }
+
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
@@ -337,12 +408,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         enabled = on
         if on { followTrackpad() }
         camera.queue.async {
-            self.controlling = on
             self.engine.reset()
+            self.lastHand = 0
+            if self.controlling != on { self.journal.session(on: on) }
+            self.controlling = on
         }
         if !on {
             camera.stop()
             preview.show([], aspect: 4.0 / 3)
+            list.highlight(nil)
+            ring.hide()
             status.stringValue = Self.idleText
         }
         // Видно, что сочетание сработало, даже если окно закрыто.
@@ -354,7 +429,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let title = enabled ? "Выключить управление" : "Включить управление"
         toggleButton.title = title
         toggleItem.title = title
-        forgetItem.isHidden = !FileManager.default.fileExists(atPath: PoseModel.personalURL.path)
+        let isTaught = FileManager.default.fileExists(atPath: PoseModel.personalURL.path)
+        forgetItem.isHidden = !isTaught
+        // Пока урок не пройден, кнопка заметная: от него клики становятся надёжнее всего.
+        lessonButton.bezelColor = isTaught ? nil : .controlAccentColor
+        journalItem.state = UserDefaults.standard.bool(forKey: Self.journalKey) ? .off : .on
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         statusItem.button?.image = NSImage(systemSymbolName: enabled ? "hand.point.up.left.fill" : "hand.raised",
                                            accessibilityDescription: enabled ? "Жесты включены" : "Жесты выключены")
@@ -386,6 +465,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Показать окно", action: #selector(showPanel), keyEquivalent: "")
         menu.addItem(withTitle: "Обучить на моей руке", action: #selector(startLesson), keyEquivalent: "")
         forgetItem = menu.addItem(withTitle: "Забыть мою руку", action: #selector(forgetLesson), keyEquivalent: "")
+        menu.addItem(.separator())
+        journalItem = menu.addItem(withTitle: "Записывать журнал жестов", action: #selector(toggleJournal), keyEquivalent: "")
+        menu.addItem(withTitle: "Показать журнал…", action: #selector(showJournal), keyEquivalent: "")
+        menu.addItem(.separator())
         loginItem = menu.addItem(withTitle: "Запускать при входе в систему", action: #selector(toggleLogin), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Завершить", action: #selector(NSApplication.terminate), keyEquivalent: "q")
@@ -408,11 +491,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.lineBreakMode = .byWordWrapping
         status.maximumNumberOfLines = 3
         let hint = NSTextField(labelWithString: "⌃⌥X — включить или выключить из любой программы")
-        let list = NSTextField(wrappingLabelWithString: help)
-        for label in [hint, list] {
-            label.font = .systemFont(ofSize: 11)
-            label.textColor = .secondaryLabelColor
-        }
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [preview, status, toggleButton, hint, lessonButton, list])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -421,7 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for view in [preview, status, toggleButton, lessonButton, list] as [NSView] {
             view.widthAnchor.constraint(equalToConstant: 336).isActive = true
         }
-        preview.heightAnchor.constraint(equalToConstant: 252).isActive = true
+        preview.heightAnchor.constraint(equalToConstant: 210).isActive = true
 
         panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow],
                         backing: .buffered, defer: false)

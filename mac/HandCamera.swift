@@ -36,6 +36,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let detector = HandDetector()
 
     private var isReady = false
+    private var emptyFrames = 0 // подряд без рук
 
     func start() throws {
         if !isReady { try configure(); isReady = true }
@@ -67,6 +68,12 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }.max { size($0).height < size($1).height }
         if let tall, (try? device.lockForConfiguration()) != nil {
             device.activeFormat = tall
+            // В полутьме камера сама снижает частоту до 15 кадров, и курсор дёргается. Держим 30: темнее, но плавно.
+            let frame = CMTime(value: 1, timescale: 30)
+            if tall.videoSupportedFrameRateRanges.contains(where: { $0.minFrameDuration <= frame && frame <= $0.maxFrameDuration }) {
+                device.activeVideoMinFrameDuration = frame
+                device.activeVideoMaxFrameDuration = frame
+            }
             device.unlockForConfiguration()
         } else if session.canSetSessionPreset(.hd1280x720) {
             session.sessionPreset = .hd1280x720
@@ -76,9 +83,12 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        // Рук давно нет — смотрим каждый третий кадр: батарея садится медленнее, а рука находится почти так же быстро.
+        if emptyFrames > 90, emptyFrames % 3 != 0 { emptyFrames += 1; return }
         guard let image = CMSampleBufferGetImageBuffer(buffer) else { return }
         let aspect = Double(CVPixelBufferGetWidth(image)) / Double(CVPixelBufferGetHeight(image))
         let hands = detector.hands(using: VNImageRequestHandler(cvPixelBuffer: image), aspect: aspect)
+        emptyFrames = hands.isEmpty ? emptyFrames + 1 : 0
         palmFlow.load(image)
         // Из отражённых долей кадра в пиксели и обратно.
         let height = Double(CVPixelBufferGetHeight(image)), flow = palmFlow

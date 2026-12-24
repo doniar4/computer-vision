@@ -6,6 +6,8 @@ if arguments.contains("--selftest") {
     exit(runSelfTest() ? 0 : 1)
 } else if let i = arguments.firstIndex(of: "--image") {
     describeImages(arguments.dropFirst(i + 1))
+} else if arguments.contains("--journal") {
+    print(JournalReport(Journal.read()).text)
 } else if arguments.contains("--autostart") {
     // То же, что «Запускать при входе в систему» в меню.
     do { try SMAppService.mainApp.register() } catch { print("Не получилось:", error.localizedDescription) }

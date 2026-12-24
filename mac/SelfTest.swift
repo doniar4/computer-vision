@@ -18,8 +18,11 @@ private final class Log: Output {
         if phase != .changed { events.append(phase == .began ? "scroll" : "scrollEnd") }
     }
     func swipe(_ direction: Swipe) { events.append(direction.rawValue) }
-    func page(forward: Bool) { events.append(forward ? "forward" : "back") }
-    func showDesktop() { events.append("desktop") }
+    func run(_ command: Command) {
+        // Громкость идёт шагами, их число неважно. Остальное должно сработать ровно столько раз, сколько просили.
+        if [.louder, .quieter].contains(command), events.last == command.rawValue { return }
+        events.append(command.rawValue)
+    }
     func zoom(_ zoomIn: Bool) { if events.last != (zoomIn ? "in" : "out") { events.append(zoomIn ? "in" : "out") } }
 }
 
@@ -73,7 +76,9 @@ private let shapes: [Pose: [Double]] = [
 ]
 
 private func shape(_ pose: Pose) -> [CGPoint] {
-    let v = shapes[pose]!, p = (0..<21).map { CGPoint(x: v[$0 * 2], y: v[$0 * 2 + 1]) }
+    var v = shapes[pose == .four ? .palm : pose]!
+    if pose == .four { v.replaceSubrange(2..<10, with: [-0.3, -0.15, -0.4, -0.5, -0.15, -0.7, 0.1, -0.75]) } // большой палец поперёк ладони
+    let p = (0..<21).map { CGPoint(x: v[$0 * 2], y: v[$0 * 2 + 1]) }
     let c = [5, 9, 13, 17].reduce(CGPoint.zero) { CGPoint(x: $0.x + p[$1].x / 4, y: $0.y + p[$1].y / 4) }
     return p.map { CGPoint(x: $0.x - c.x, y: $0.y - c.y) }
 }
@@ -127,7 +132,18 @@ func runSelfTest() -> Bool {
     check("щипок с дрожью руки остаётся кликом", [point, (.pinch, 4, 0.05, 0), (.pinch, 4, -0.05, 0.04), point], ["down", "up"])
     check("большой палец вверх — вперёд, один раз", [(.fist, 8, 0, 0), (.thumb, 60, 0, 0), (.fist, 8, 0, 0)], ["forward"])
     check("большой палец мельком ничего не делает", [(.fist, 8, 0, 0), (.thumb, 10, 0, 0), (.fist, 8, 0, 0)], [])
+    check("звонок вверх — громче", [(.fist, 8, 0, 0), (.call, 8, 0, 0), (.call, 25, 0, -1.2), (.fist, 8, 0, 0)], ["louder"])
+    check("звонок вниз — тише", [(.fist, 8, 0, 0), (.call, 8, 0, 0), (.call, 25, 0, 1.2), (.fist, 8, 0, 0)], ["quieter"])
+    check("четыре пальца влево — следующая вкладка", [(.fist, 6, 0, 0), (.four, 10, 0, 0), (.four, 12, -0.9, 0), (.fist, 8, 0, 0)], ["nextTab"])
+    check("четыре пальца вправо — предыдущая вкладка", [(.fist, 6, 0, 0), (.four, 10, 0, 0), (.four, 12, 0.9, 0), (.fist, 8, 0, 0)], ["previousTab"])
+    check("четыре пальца вверх — программы", [(.fist, 6, 0, 0), (.four, 10, 0, 0), (.four, 12, 0, -0.9), (.fist, 8, 0, 0)], ["apps"])
+    check("расслабленную ладонь сразу увели — вкладки на месте", [point, (.four, 12, 1.6, 0), point], [])
+    check("рука отдохнула и вернулась — вкладки на месте", [point, (.four, 60, 0, 0), (.four, 12, -1, 0), point], [])
+    check("четыре пальца дважды — две вкладки", [(.fist, 6, 0, 0), (.four, 10, 0, 0), (.four, 12, -0.9, 0), (.four, 25, 0, 0), (.four, 14, -1.2, 0), (.fist, 8, 0, 0)], ["nextTab", "nextTab"])
+    check("рука возвращается после свайпа — лишнего нет", [(.fist, 6, 0, 0), (.three, 10, 0, 0), (.three, 12, -0.9, 0), (.three, 5, 0, 0), (.three, 15, 1.1, 0), (.fist, 8, 0, 0)], ["left"])
     check("звонок — рабочий стол", [(.fist, 8, 0, 0), (.call, 40, 0, 0), (.fist, 8, 0, 0)], ["desktop"])
+    check("кисть чуть съехала при щипке — курсор остаётся на кнопке", [point, (.pinch, 3, 0.06, 0.05), (.pinch, 6, 0, 0), point], ["down", "up"]) { m, _ in hypot(m.dx, m.dy) < 10 }
+    check("разжатие щипка не даёт правый клик", [point, (.pinch, 8, 0, 0), (.horns, 4, 0, 0), point], ["down", "up"])
     check("правый клик рожками", [point, (.horns, 12, 0, 0), point], ["right"]) { m, _ in hypot(m.dx, m.dy) < 15 }
     check("прокрутка вниз", [(.two, 10, 0, 0), (.two, 20, 0, 1), (.fist, 8, 0, 0)], ["scroll", "scrollEnd"]) { m, s in s.dy > 400 && abs(s.dx) < 60 && m.dx == 0 }
     check("прокрутка вверх", [(.two, 10, 0, 0), (.two, 20, 0, -1), (.fist, 8, 0, 0)], ["scroll", "scrollEnd"]) { _, s in s.dy < -400 }
@@ -162,6 +178,24 @@ func runSelfTest() -> Bool {
         for _ in 0..<10 { frame(.palm, .palm, b) }
         result(log.events == expected, name, log.events)
     }
+    // Руки с настоящих фото, у многих палец смотрит в камеру и кажется коротким. Курсор всё равно должен ехать.
+    let pointing = (try? Lesson.baseSamples().filter { $0.pose == .point }) ?? []
+    let moving = pointing.filter { sample in
+        let log = Log(), engine = GestureEngine(model: model, output: log)
+        for i in 0..<60 {
+            let hand = Hand(points: sample.q.map { CGPoint(x: 0.5 + Double(i) * 0.16 / 30 + Double($0.x) * 0.16, y: 0.65 + Double($0.y) * 0.16) })
+            engine.process([hand], aspect: aspect, at: Double(i) / 30)
+        }
+        return log.moved.dx > 400
+    }
+    result(pointing.count == 160 && moving.count >= 148, "курсор слушается разных рук", moving.count, "из", pointing.count)
+
+    // Две ладони: пауза музыки один раз. Одна ладонь — ничего.
+    let palmsLog = Log(), palmsEngine = GestureEngine(model: model, output: palmsLog)
+    var first = Actor(x: 0.35, y: 0.55), second = Actor(x: 0.95, y: 0.55)
+    for i in 0..<60 { palmsEngine.process([first.hand(.palm)] + (i > 15 ? [second.hand(.palm)] : []), aspect: aspect, at: Double(i) / 30) }
+    result(palmsLog.events == ["playPause"], "две ладони — пауза музыки", palmsLog.events)
+
     // Щипок закрывает часть пальцев: Vision теряет их, но нажатие пропасть не должно.
     for lost in [[16, 19, 20], [12, 16, 20], [15, 16, 18, 19, 20]] {
         let log = Log(), engine = GestureEngine(model: model, output: log)
@@ -199,6 +233,41 @@ func runSelfTest() -> Bool {
         if case .finished = lesson.feed([pupil.hand(lesson.wanted)], at: time) { finished = true }
     }
     result(finished && lesson.samples.allSatisfy { $0.count > 60 }, "урок записывает все жесты", lesson.samples.map(\.count))
+    // Журнал: два клика, один щипок с потерянной рукой, один — с чужими вероятностями.
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString).csv")
+    let quiet = Log(), journal = Journal(next: quiet, url: file), logged = GestureEngine(model: model, output: journal)
+    var writer = Actor(x: 0.67, y: 0.55), clock = 0.0
+    journal.session(on: true)
+    for (pose, frames) in [(Pose.point, 12), (.pinch, 8), (.point, 12), (.pinch, 8), (.point, 12)] {
+        for _ in 0..<frames {
+            clock += 1.0 / 30
+            logged.process([writer.hand(pose)], aspect: aspect, at: clock)
+            journal.frame(logged.primary, at: clock)
+        }
+    }
+    journal.session(on: false)
+    let report = JournalReport(Journal.read(file))
+    result(quiet.events == ["down", "up", "down", "up"] && report.actions["down"] == 2 && report.pinches == 2 && report.missed.isEmpty
+           && report.frames == 52, "журнал считает клики и не мешает им", report.text.replacingOccurrences(of: "\n", with: "; "))
+    let p = Pose.point.rawValue, bad = """
+        # on
+        1.000;1;\(p);\(p);0.05;0.10;1.60;
+        1.033;1;\(p);\(p);0.05;0.10;1.60;
+        1.066;1;\(p);\(p);0.05;0.70;1.60;
+        1.100;1;\(p);\(p);0.05;0.10;1.60;
+        1.133;1;\(p);\(p);0.05;0.10;1.60;
+        1.166;0;;;;;;
+        1.200;1;\(p);\(p);0.05;0.10;1.60;
+        1.233;1;\(p);\(p);0.05;0.70;1.60;
+        """
+    let failures = JournalReport(bad)
+    result(failures.pinches == 2 && failures.missed.count == 2 && failures.missed["рука пропала из виду"] == 1, "журнал называет причину сбоя", failures.missed)
+    let small = Journal(next: quiet, url: file, limit: 400)
+    for _ in 0..<20 { small.session(on: true) }
+    let size = (try? Data(contentsOf: file).count) ?? 0
+    let mode = (try? FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) ?? 0
+    small.erase()
+    result(size > 0 && size <= 400 && mode == 0o600 && Journal.read(file).isEmpty, "журнал не растёт, закрыт от других и стирается", size)
     zoom("две руки в стороны", from: 0.4, to: 0.9, ["in"])
     zoom("две руки навстречу", from: 0.9, to: 0.4, ["out"])
     print(ok ? "Все проверки пройдены" : "Есть ошибки")

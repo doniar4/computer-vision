@@ -7,6 +7,7 @@ final class Lesson {
     static let steps = [
         Step(pose: .point, title: "Поднимите указательный палец"),
         Step(pose: .point, title: "Указательный поднят, большой отведён в сторону"),
+        Step(pose: .point, title: "Направьте указательный прямо на экран"),
         Step(pose: .pinch, title: "Сведите большой и указательный, держите"),
         Step(pose: .pinch, title: "Щипок ещё раз, остальные пальцы прижмите"),
         Step(pose: .two, title: "Поднимите два пальца: указательный и средний"),

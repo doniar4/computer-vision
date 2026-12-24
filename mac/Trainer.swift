@@ -42,7 +42,7 @@ enum Trainer {
     }
 
     static func fresh() -> PoseModel {
-        let sizes = [features([SIMD2<Float>](repeating: .zero, count: 21)).count, 64, 32, Pose.allCases.count]
+        let sizes = [features([SIMD2<Float>](repeating: .zero, count: 21)).count, 64, 32, Pose.learned.count]
         return PoseModel(layers: (0..<3).map { n in
             let (i, o) = (sizes[n], sizes[n + 1]), s = (2 / Float(i)).squareRoot()
             return Layer(inputs: i, outputs: o, weights: (0..<i * o).map { _ in noise(s) }, bias: .init(repeating: 0, count: o))
@@ -58,10 +58,10 @@ enum Trainer {
     static func train(_ start: PoseModel, base: [Sample], own: [Sample] = [], steps: Int, rate top: Float) -> PoseModel {
         var model = start
         let groups = Dictionary(grouping: base, by: \.pose), mine = Dictionary(grouping: own, by: \.pose)
-        let poses = Pose.allCases.filter { groups[$0] != nil }
+        let poses = Pose.learned.filter { groups[$0] != nil }
         var m = model.layers.map { [Float](repeating: 0, count: $0.weights.count + $0.outputs) }
         var v = m, g = m
-        let batch = 48, count = Pose.allCases.count
+        let batch = 48, count = Pose.learned.count
         for step in 1...steps {
             for l in g.indices { for k in g[l].indices { g[l][k] = 0 } }
             for b in 0..<batch {

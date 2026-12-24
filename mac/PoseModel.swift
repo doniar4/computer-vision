@@ -4,6 +4,9 @@ import Foundation
 // Маленькая нейросеть: 21 точка руки → поза. Обучена на фото людей из набора HaGRID (см. training/).
 enum Pose: Int, CaseIterable {
     case none, point, two, three, pinch, horns, palm, fist, thumb, call
+    case four // сеть её не знает: это ладонь с прижатым большим пальцем, см. foldedThumb
+
+    static let learned = allCases.filter { $0 != .four }
 
     var title: String {
         switch self {
@@ -16,7 +19,8 @@ enum Pose: Int, CaseIterable {
         case .palm: return "Ладонь: пауза"
         case .fist: return "Кулак: пауза"
         case .thumb: return "Большой палец: назад или вперёд"
-        case .call: return "Большой и мизинец: рабочий стол"
+        case .call: return "Большой и мизинец: громкость, рабочий стол"
+        case .four: return "Четыре пальца: вкладки и окна"
         }
     }
 }
@@ -32,6 +36,12 @@ func canonical(_ hand: [CGPoint]) -> [SIMD2<Float>] {
     var q = p.map { SIMD2(($0 * x).sum(), ($0 * y).sum()) / size }
     if q[5].x > q[17].x { q = q.map { SIMD2(-$0.x, $0.y) } }
     return q
+}
+
+// 1 — большой палец прижат поперёк ладони, 0 — отведён.
+func foldedThumb(_ q: [SIMD2<Float>]) -> Float {
+    let v = q[4] - q[17]
+    return min(1, max(0, (0.75 - (v * v).sum().squareRoot()) / 0.25))
 }
 
 func features(_ q: [SIMD2<Float>]) -> [Float] {

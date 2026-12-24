@@ -27,7 +27,7 @@ struct EvenPath {
         carry.dx += sum.dx
         carry.dy += sum.dy
         // Скругляем стыки между кадрами; остаток не теряется, а доезжает следом.
-        let step = CGVector(dx: carry.dx * 0.6, dy: carry.dy * 0.6)
+        let step = CGVector(dx: carry.dx * 0.3, dy: carry.dy * 0.3)
         carry.dx -= step.dx
         carry.dy -= step.dy
         return step
@@ -200,9 +200,39 @@ final class Mouse: Output {
         queue.async { self.key(arrows[direction]!, [.maskControl, .maskSecondaryFn, .maskNumericPad]) }
     }
 
-    // ⌘[ и ⌘] — назад и вперёд в браузерах, Finder и большинстве программ.
-    func page(forward: Bool) { queue.async { self.key(forward ? 30 : 33, .maskCommand) } }
-    func showDesktop() { queue.async { self.key(103, .maskSecondaryFn) } }
+    func run(_ command: Command) {
+        queue.async {
+            switch command {
+            // ⌘[ и ⌘] — назад и вперёд в браузерах, Finder и большинстве программ.
+            case .back: self.key(33, .maskCommand)
+            case .forward: self.key(30, .maskCommand)
+            case .desktop: self.key(103, .maskSecondaryFn)
+            case .nextTab: self.key(48, .maskControl)
+            case .previousTab: self.key(48, [.maskControl, .maskShift])
+            case .minimize: self.key(46, .maskCommand)
+            case .apps: self.openApps()
+            case .louder: self.mediaKey(0)
+            case .quieter: self.mediaKey(1)
+            case .playPause: self.mediaKey(16)
+            }
+        }
+    }
+
+    // Список программ: «Программы» в новых macOS, Launchpad в старых.
+    private func openApps() {
+        let paths = ["/System/Applications/Apps.app", "/System/Applications/Launchpad.app"]
+        if let path = paths.first(where: FileManager.default.fileExists) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+    }
+
+    // Клавиши громкости и паузы: система сама покажет привычный значок.
+    private func mediaKey(_ code: Int) {
+        for state in [0xA, 0xB] { // нажата, отпущена
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(state << 8)),
+                               timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+                               data1: code << 16 | state << 8, data2: -1)?.cgEvent?.post(tap: .cghidEventTap)
+        }
+    }
+
     func zoom(_ zoomIn: Bool) { queue.async { self.key(zoomIn ? 24 : 27, .maskCommand) } }
 
     // Если курсор подвинули обычной мышью или тачпадом, продолжаем оттуда.
@@ -220,7 +250,17 @@ final class Mouse: Output {
         event.post(tap: .cghidEventTap)
     }
 
+    // Печатают ли сейчас на настоящей клавиатуре. Клавиши, которые нажали мы сами, не в счёт.
+    private let keyLock = NSLock()
+    private var ownKeyAt = 0.0
+    var isTyping: Bool {
+        let ago = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        let own = ProcessInfo.processInfo.systemUptime - keyLock.withLock { ownKeyAt }
+        return ago < 0.7 && ago < own - 0.05
+    }
+
     private func key(_ code: CGKeyCode, _ flags: CGEventFlags) {
+        keyLock.withLock { ownKeyAt = ProcessInfo.processInfo.systemUptime }
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
             event?.flags = flags
